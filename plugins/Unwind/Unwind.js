@@ -1307,7 +1307,10 @@
 
   async function generateStatsForYear(year) {
     const contentDiv = document.getElementById("unwind-stats-content");
-    contentDiv.innerHTML = `<p>Loading statistics for ${year}...</p>`;
+    const safeYear = Number.parseInt(year, 10);
+    const loadingParagraph = document.createElement("p");
+    loadingParagraph.textContent = `Loading statistics for ${Number.isNaN(safeYear) ? "" : safeYear}...`;
+    contentDiv.replaceChildren(loadingParagraph);
     try {
       const variables = {
         scene_filter: {
@@ -1412,7 +1415,7 @@
           yearSelector.appendChild(option);
         });
         yearSelector.addEventListener("change", (e) =>
-          generateStatsForYear(e.target.value),
+          generateStatsForYear(Number.parseInt(e.target.value, 10)),
         );
         generateStatsForYear(availableYears[0]);
       } else {
