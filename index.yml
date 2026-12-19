@@ -1,11 +1,7 @@
 - id: CommunityScriptsUILibrary
   name: CommunityScriptsUILibrary
   version: "1.0.0"
-<<<<<<< HEAD
   date: 2026-01-01 11:20:08
-=======
-  date: 2026-01-01 10:51:31
->>>>>>> 1b7b71b (Regenerate StashGraphs zip)
   path: bin/CommunityScriptsUILibrary.zip
   sha256: 5862e0324804aef69e80e78f5cb0854696ac43bb4f32ada9b4b0cce7f281262e
   metadata:
@@ -13,11 +9,7 @@
 - id: OCountStatistics
   name: O-Count Statistics
   version: "1.0.3"
-<<<<<<< HEAD
   date: 2026-12-19 09:46:19
-=======
-  date: 2026-01-01 11:11:58
->>>>>>> 1b7b71b (Regenerate StashGraphs zip)
   path: bin/OCountStatistics.zip
   sha256: 87d9c2dfb5127a40ec8d99f7b5a7c52cd1a74ea4269d2b72252a88d2d6a4c021
   metadata:
@@ -29,28 +21,17 @@
 - id: StashGraphs
   name: StashGraphs
   version: "1.1.0"
-<<<<<<< HEAD
   date: 2026-01-01 11:20:43
-=======
-  date: 2026-01-01 11:16:30
->>>>>>> 1b7b71b (Regenerate StashGraphs zip)
   path: bin/StashGraphs.zip
   sha256: 597d5feb09da17ff282953c708c0340eb1f87492bb16197a99aacff6c5c3f617
   metadata:
     description: Charting UI helper library
 - id: Unwind
   name: Unwind
-<<<<<<< HEAD
   version: "0.1.1"
   date: 2026-12-19 09:46:25
   path: bin/Unwind.zip
   sha256: c4ca9618d9d01cfde238beabaccb3255948e50122cad914e270c0baa1b6780e9
-=======
-  version: "0.1.0"
-  date: 2026-01-01 11:16:30
-  path: bin/Unwind.zip
-  sha256: 9e062587633ff95aa98d576a2bde4a9b93b48acef7c619dd106144deaf6909dd
->>>>>>> 1b7b71b (Regenerate StashGraphs zip)
   metadata:
     description: A "year in review" plugin
   requires:
