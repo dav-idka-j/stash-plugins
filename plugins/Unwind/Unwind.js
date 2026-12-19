@@ -567,9 +567,8 @@
     totalOCounts,
     totalOCountsImage,
   }) {
-    const SVG_SIZE = "3vw";
-    const VIEWBOX_SIZES = "0 0 38 38";
-    const TRIANGLE_UP = `<svg viewBox="${VIEWBOX_SIZES}" width="${SVG_SIZE}" height="${SVG_SIZE}" style="display:inline-block; vertical-align:middle;"><path d="M18 6L4.5 30H 31.5L 18 6Z" fill="#F5F8FA"></path></svg>`;
+    const SCENE_ICON = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm5.5 4.5v7l6-3.5-6-3.5z"/></svg>`;
+    const IMAGE_ICON = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 14h16l-5.2-6.9-3.9 5.1-2.5-3.1L4 18zm4.5-8.5a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z"/></svg>`;
 
     const renderStatBox = (
       title,
@@ -588,8 +587,10 @@
       let symbolHtml = "";
       let symbolColorClass = "";
 
-      if (statType === "scenes" || statType === "images") {
-        symbolHtml = TRIANGLE_UP;
+      if (statType === "scenes") {
+        symbolHtml = SCENE_ICON;
+      } else if (statType === "images") {
+        symbolHtml = IMAGE_ICON;
       } else if (statType === "ocounts") {
         symbolHtml = O_COUNT_SYMBOL;
       }
@@ -623,15 +624,12 @@
     "M 10.125 2.3906 c 0 0.3883 -0.3148 0.7031 -0.7031 0.7031 c -0.0044 0 -0.008 -0.0022 -0.0124 -0.0023 l -0.888 4.885 C 8.4727 8.2424 8.2406 8.4375 7.9682 8.4375 H 2.1568 c -0.2718 0 -0.5048 -0.1944 -0.5534 -0.4618 L 0.7156 3.092 C 0.7112 3.092 0.7075 3.0938 0.6873 3.0938 c -0.3883 0 -0.7031 -0.3148 -0.7031 -0.7031 S 0.3148 1.6875 0.6873 1.6875 s 0.7031 0.3148 0.7031 0.7031 c 0 0.1582 -0.0619 0.2969 -0.1501 0.4143 l 1.5755 1.2604 c 0.2797 0.2238 0.6943 0.1326 0.8545 -0.1877 l 1.0125 -2.025 C 4.4842 1.7286 4.3436 1.5177 4.3436 1.2656 C 4.3436 0.8773 4.674 0.5625 5.0625 0.5625 s 0.6873 0.3148 0.6873 0.7031 c 0 0.2521 -0.14 0.463 -0.3393 0.5871 l 1.0125 2.025 c 0.1602 0.3203 0.575 0.4113 0.8545 0.1877 l 1.5755 -1.2604 C 8.7803 2.6877 8.7188 2.533 8.7188 2.3906 C 8.7188 2.0021 9.0334 1.6875 9.4219 1.6875 S 10.125 2.0021 10.125 2.3906 Z";
   const VIEWBOX_SIZES = "0 0 10 12";
   function addCrown(rank) {
-    if (rank === 0) {
-      return `<svg class="crown" xmlns="http://www.w3.org/2000/svg" viewBox="${VIEWBOX_SIZES}"><!--! Font Awesome Free 6.1.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="${CROWN_PATH}" fill="#ffd700"/></svg>`;
-    } else if (rank === 1) {
-      return `<svg class="crown" xmlns="http://www.w3.org/2000/svg" viewBox="${VIEWBOX_SIZES}"><!--! Font Awesome Free 6.1.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="${CROWN_PATH}" fill="#c0c0c0"/></svg>`;
-    } else if (rank === 2) {
-      return `<svg class="crown" xmlns="http://www.w3.org/2000/svg" viewBox="${VIEWBOX_SIZES}"><!--! Font Awesome Free 6.1.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="${CROWN_PATH}" fill="#cd7f32"/></svg>`;
-    } else {
-      return "";
-    }
+    const crownColors = ["#f5c451", "#cbd5e1", "#d08c57"];
+    const crownSvg =
+      rank < 3
+        ? `<svg class="crown" xmlns="http://www.w3.org/2000/svg" viewBox="${VIEWBOX_SIZES}" aria-hidden="true"><path d="${CROWN_PATH}" fill="${crownColors[rank]}"/></svg>`
+        : "";
+    return `<span class="unwind-rank-badge">${crownSvg}#${rank + 1}</span>`;
   }
 
   function renderTopPerformers({ topPerformers }) {
@@ -656,7 +654,8 @@
 
               return `
               <a href="/performers/${performer.id}" class="unwind-clickable">
-                <div class="performer-box unwind-box-shadow unwind-hover-lift" style="${backgroundStyle}; height: ${height}px; width: ${width}px;">
+                <div class="performer-box unwind-rank-${index + 1} unwind-box-shadow unwind-hover-lift" style="${backgroundStyle}; height: ${height}px; width: ${width}px;">
+                  ${addCrown(index)}
                   <div class="performer-box-overlay">
                     <div class="performer-box-name unwind-text-shadow">${performer.name}</div>
                     <div class="performer-box-count-overlay">
@@ -664,7 +663,6 @@
                         <div class="performer-box-count unwind-text-shadow">${performer.count}</div>
                         ${O_COUNT_SYMBOL}
                       </div>
-                      ${addCrown(index)}
                     </div>
                   </div>
                 </div>
@@ -702,7 +700,8 @@
 
                       return `
                       <a href="${itemUrl}" class="unwind-clickable">
-                        <div class="performer-box unwind-box-shadow unwind-hover-lift" style="${backgroundStyle}; height: ${height}px; width: ${width}px;">
+                        <div class="performer-box unwind-rank-${index + 1} unwind-box-shadow unwind-hover-lift" style="${backgroundStyle}; height: ${height}px; width: ${width}px;">
+                          ${addCrown(index)}
                           <div class="performer-box-overlay">
                             <div class="performer-box-name unwind-text-shadow">${media.title}</div>
                             <div class="performer-box-count-overlay">
@@ -720,7 +719,6 @@
                               `
                                   : ""
                               }
-                              ${addCrown(index)}
                             </div>
                           </div>
                         </div>
@@ -861,19 +859,8 @@
         (a, b) => new Date(a.event).getTime() - new Date(b.event).getTime(),
       );
 
-      // Calculate column count for grid, up to 4 columns
-      const numColumns = Math.min(validEvents.length, 4);
-      // Calculate flexible item size
-      const itemFlexBasis = `calc(${100 / numColumns}% - 5px)`; // 5px for gap, 10px total gap
-
       return `
-        <div class="peak-day-screenshot-grid" style="
-          display: flex;
-          flex-wrap: wrap;
-          gap: 5px;
-          margin-top: 15px;
-          justify-content: center;
-        ">
+        <div class="unwind-media-grid unwind-media-grid-peak">
           ${validEvents
             .map((e) => {
               const item = e.item;
@@ -887,21 +874,10 @@
                   ? `/scenes/${item.id}`
                   : `/images/${item.id}`;
               return `
-                  <a href="${itemUrl}" class="unwind-clickable unwind-hover-lift" style="
-                    flex: 0 0 ${itemFlexBasis};
-                    aspect-ratio: 16 / 9;
-                    border-radius: 4px;
-                    overflow: hidden;
-                  ">
-                    <div class="peak-day-screenshot-item unwind-box-shadow" style="
-                      width: 100%;
-                      height: 100%;
-                      background-image: url('${
-                        item.paths?.screenshot || item.paths?.thumbnail
-                      }');
-                      background-size: cover;
-                      background-position: center;
-                    ">
+                  <a href="${itemUrl}" class="unwind-clickable unwind-media-tile unwind-hover-lift">
+                    <div class="peak-day-screenshot-item" style="background-image: url('${
+                      item.paths?.screenshot || item.paths?.thumbnail
+                    }');">
                       <div class="peak-day-item-overlay unwind-text-shadow">
                         <span class="peak-day-item-time">${timeString}</span>
                         ${O_COUNT_SYMBOL}
@@ -957,7 +933,7 @@
             <div style="position: relative; height:300px; display: inline-block; width: 100%; max-width: 600px;"><canvas id="hourly-breakdown-chart"></canvas></div>
           </div>
         </div>
-        <hr>
+        <hr class="unwind-subsection-divider">
         <div>
             <h3 class="section-title">Anticipation and Release</h3>
             <div class="col-md-12">
@@ -1011,8 +987,8 @@
               <div class="session-timeline-wrapper">
                 <div class="session-timeline-container">
                   <div class="session-duration-line" style="width: ${lineWidth}%;"></div>
-                  ${fiveMinMarkerPosition > 0 && fiveMinMarkerPosition < MAX_LINE_PERCENTAGE ? `<div class="session-marker session-marker-5min" style="left: ${fiveMinMarkerPosition}%;"></div>` : ""}
-                  ${eightMinMarkerPosition > 0 && eightMinMarkerPosition < MAX_LINE_PERCENTAGE ? `<div class="session-marker session-marker-8min" style="left: ${eightMinMarkerPosition}%;"></div>` : ""}
+                  ${fiveMinMarkerPosition > 0 && fiveMinMarkerPosition < MAX_LINE_PERCENTAGE ? `<div class="session-marker session-marker-5min" data-label="5m" style="left: ${fiveMinMarkerPosition}%;"></div>` : ""}
+                  ${eightMinMarkerPosition > 0 && eightMinMarkerPosition < MAX_LINE_PERCENTAGE ? `<div class="session-marker session-marker-8min" data-label="8m" style="left: ${eightMinMarkerPosition}%;"></div>` : ""}
                 </div>
                 <span class="session-duration-text">${formatDuration(session.duration)}</span>
               </div>
@@ -1027,6 +1003,7 @@
         <h3 class="section-title">Longest Thrills and Shortest Highs</h3>
         <div class="session-lists-container">
             <div class="session-list-section">
+                <p class="session-group-label">Longest Sessions</p>
                 <div class="session-list">
                     ${longestSessions.map(renderSessionItem).join("")}
                 </div>
@@ -1037,6 +1014,7 @@
               <hr>
             </div>
             <div class="session-list-section">
+                <p class="session-group-label">Shortest Sessions</p>
                 <div class="session-list">
                     ${shortestSessions.map(renderSessionItem).join("")}
                 </div>
@@ -1114,18 +1092,8 @@
         (a, b) => new Date(a.event).getTime() - new Date(b.event).getTime(),
       );
 
-      // Calculate column count for grid, up to 4 columns (or adjust as needed for timeline density)
-      const numColumns = Math.min(validEvents.length, 4);
-      const itemFlexBasis = `calc(${100 / numColumns}% - 5px)`; // 5px for gap
-
       return `
-        <div class="timeline-screenshot-grid" style="
-            display: flex;
-            flex-wrap: wrap;
-            gap: 5px;
-            margin-top: 10px;
-            justify-content: center;
-        ">
+        <div class="unwind-media-grid">
         ${validEvents
           .map((e) => {
             const item = e.item;
@@ -1137,25 +1105,10 @@
                 : `/images/${item.id}`;
 
             return `
-                    <a href="${itemUrl}" class="unwind-clickable unwind-hover-lift" style="
-                        flex: 0 0 ${itemFlexBasis};
-                        aspect-ratio: 16 / 9;
-                        border-radius: 4px;
-                        overflow: hidden;
-                        position: relative; /* Needed for overlay */
-                    ">
-                        <div class="timeline-screenshot-item unwind-box-shadow" style="
-                            width: 100%;
-                            height: 100%;
-                            background-image: url('${
-                              item.paths?.screenshot || item.paths?.thumbnail
-                            }');
-                            background-size: cover;
-                            background-position: center;
-                            display: flex; /* Add flex to center content */
-                            align-items: center; /* Center content vertically */
-                            justify-content: center; /* Center content horizontally */
-                        ">
+                    <a href="${itemUrl}" class="unwind-clickable unwind-media-tile unwind-hover-lift">
+                        <div class="timeline-screenshot-item" style="background-image: url('${
+                          item.paths?.screenshot || item.paths?.thumbnail
+                        }');">
                             <div class="timeline-item-overlay unwind-text-shadow">
                                 <span class="timeline-item-date">${dateString}</span>
                             </div>
@@ -1207,8 +1160,8 @@
         stats.hourlyData,
         "O-Counts",
         `Hourly Breakdown`,
-        "rgba(75, 192, 192, 0.5)",
-        "rgba(75, 192, 192, 1)",
+        "rgba(72, 175, 240, 0.45)",
+        "rgba(72, 175, 240, 1)",
       );
     }
     console.log(window.stashGraphs);
@@ -1219,9 +1172,9 @@
         label: "O-Counts",
         data: stats.topTags.map(([_, data]) => data.count),
         fill: true,
-        backgroundColor: "rgba(255, 99, 192, 0.2)",
-        borderColor: "rgb(255, 99, 192)",
-        pointBackgroundColor: "rgb(255, 99, 192)",
+        backgroundColor: "rgba(61, 204, 145, 0.2)",
+        borderColor: "rgb(61, 204, 145)",
+        pointBackgroundColor: "rgb(61, 204, 145)",
       };
       window.stashGraphs.drawRadarChart(
         "tag-radar-chart",
@@ -1254,8 +1207,8 @@
           tagData.byMonth,
           "O-Counts",
           `${name} - Monthly O-Counts`,
-          "rgba(255, 159, 64, 0.5)",
-          "rgba(255, 159, 64, 1)",
+          "rgba(245, 196, 81, 0.45)",
+          "rgba(245, 196, 81, 1)",
         );
       });
     }
@@ -1268,8 +1221,8 @@
         playCountData,
         "Play Count",
         "Top Tags by Play Count",
-        "rgba(54, 162, 235, 0.5)",
-        "rgba(54, 162, 235, 1)",
+        "rgba(72, 175, 240, 0.45)",
+        "rgba(72, 175, 240, 1)",
         "y",
       );
     }
@@ -1385,9 +1338,9 @@
         renderPlayCountStats(stats),
         renderTimeline(stats),
       ]
-        .map((s) => (s ? `<div class="row">${s}</div>` : null))
+        .map((s) => (s ? `<div class="row unwind-section-card">${s}</div>` : null))
         .filter((s) => s)
-        .join("<hr>");
+        .join("");
 
       contentDiv.innerHTML = sections;
 
