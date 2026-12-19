@@ -1,6 +1,6 @@
 name: Unwind
 description: A "year in review" plugin
-version: "0.1.2"
+version: "0.3.0"
 ui:
   requires:
     - CommunityScriptsUILibrary
