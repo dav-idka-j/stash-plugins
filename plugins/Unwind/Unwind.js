@@ -21,13 +21,28 @@
   `;
 
   const UNWIND_ITEMS_QUERY = `
-    query UnwindItems($scene_filter: SceneFilterType, $image_filter: ImageFilterType) {
-        findScenes(filter: {per_page: -1}, scene_filter: $scene_filter) {
-            scenes { __typename id title created_at o_history play_history performers { id name } tags { id name } paths { screenshot } }
-        }
-        findImages(filter: {per_page: -1}, image_filter: $image_filter) {
-            images { __typename id title created_at o_counter paths { thumbnail } }
-        }
+    query UnwindItems(
+      $scene_filter: SceneFilterType
+      $new_scene_filter: SceneFilterType
+      $new_image_filter: ImageFilterType
+    ) {
+      findScenes(filter: {per_page: -1}, scene_filter: $scene_filter) {
+        scenes { __typename id title created_at o_history play_history performers { id name } tags { id name } paths { screenshot } }
+      }
+      newScenes: findScenes(
+        filter: {per_page: 1, sort: "created_at", direction: DESC}
+        scene_filter: $new_scene_filter
+      ) {
+        count
+        scenes { paths { screenshot } }
+      }
+      newImages: findImages(
+        filter: {per_page: 1, sort: "created_at", direction: DESC}
+        image_filter: $new_image_filter
+      ) {
+        count
+        images { paths { thumbnail } }
+      }
     }
   `;
 
@@ -54,48 +69,35 @@
     stats,
     oCountEvents,
     allScenes,
-    allImages,
+    newScenesData,
+    newImagesData,
     year,
   ) {
     // New Scenes
-    const newScenesList = allScenes.filter(
-      (s) => new Date(s.created_at).getFullYear() == year,
-    );
-    stats.newScenes = newScenesList.length;
-    stats.newScenesImage = null;
-    if (newScenesList.length > 0) {
-      const mostRecentNewScene = newScenesList.sort(
-        (a, b) => new Date(b.created_at) - new Date(a.created_at),
-      )[0];
-      stats.newScenesImage = mostRecentNewScene.paths?.screenshot || null;
-    }
+    stats.newScenes = newScenesData?.count ?? 0;
+    stats.newScenesImage = newScenesData?.scenes?.[0]?.paths?.screenshot || null;
 
     // New Images
-    const newImagesList = allImages.filter(
-      (i) => new Date(i.created_at).getFullYear() == year,
-    );
-    stats.newImages = newImagesList.length;
-    stats.newImagesImage = null;
-    if (newImagesList.length > 0) {
-      const mostRecentNewImage = newImagesList.sort(
-        (a, b) => new Date(b.created_at) - new Date(a.created_at),
-      )[0];
-      stats.newImagesImage = mostRecentNewImage.paths?.thumbnail || null;
-    }
+    stats.newImages = newImagesData?.count ?? 0;
+    stats.newImagesImage = newImagesData?.images?.[0]?.paths?.thumbnail || null;
 
     // Total O-Counts
     stats.totalOCounts = oCountEvents.length;
     stats.totalOCountsImage = null;
     if (oCountEvents.length > 0) {
-      const scenesWithOCounts = allScenes.filter(
-        (s) => s.o_history && s.o_history.length > 0,
+      const uniqueYearOItems = Array.from(
+        new Map(
+          oCountEvents
+            .filter((e) => e.item?.paths?.screenshot)
+            .map((e) => [e.item.id, e.item]),
+        ).values(),
       );
-      if (scenesWithOCounts.length > 0) {
+      if (uniqueYearOItems.length > 0) {
         const randomIndex = Math.floor(
-          seedableRandom(year) * scenesWithOCounts.length,
+          seedableRandom(year) * uniqueYearOItems.length,
         );
         stats.totalOCountsImage =
-          scenesWithOCounts[randomIndex].paths?.screenshot || null;
+          uniqueYearOItems[randomIndex].paths?.screenshot || null;
       }
     }
 
@@ -1312,6 +1314,15 @@
     loadingParagraph.textContent = `Loading statistics for ${Number.isNaN(safeYear) ? "" : safeYear}...`;
     contentDiv.replaceChildren(loadingParagraph);
     try {
+      const yearStart = new Date(safeYear, 0, 1, 0, 0, 0, 0).toISOString();
+      const yearEnd = new Date(safeYear, 11, 31, 23, 59, 59, 999).toISOString();
+      const createdAtFilter = {
+        created_at: {
+          modifier: "BETWEEN",
+          value: yearStart,
+          value2: yearEnd,
+        },
+      };
       const variables = {
         scene_filter: {
           OR: {
@@ -1319,14 +1330,14 @@
             play_count: { value: 0, modifier: "GREATER_THAN" },
           },
         },
-        image_filter: { o_counter: { value: 0, modifier: "GREATER_THAN" } },
+        new_scene_filter: createdAtFilter,
+        new_image_filter: createdAtFilter,
       };
       const data = await csLib.callGQL({
         query: UNWIND_ITEMS_QUERY,
         variables,
       });
       const allScenes = data.findScenes.scenes || [];
-      const allImages = data.findImages.images || [];
 
       const oCountEvents = [];
       const playEvents = [];
@@ -1346,7 +1357,14 @@
       });
 
       const stats = {};
-      calculateGeneralStats(stats, oCountEvents, allScenes, allImages, year);
+      calculateGeneralStats(
+        stats,
+        oCountEvents,
+        allScenes,
+        data.newScenes,
+        data.newImages,
+        year,
+      );
       await calculateTopPerformers(stats, oCountEvents);
       await calculateTopMedia(stats, oCountEvents, playEvents);
       await calculateEfficiencyStats(stats, oCountEvents, playEvents);
