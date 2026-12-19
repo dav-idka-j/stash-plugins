@@ -19,7 +19,7 @@
   date: 2026-01-01 11:11:58
 >>>>>>> 1b7b71b (Regenerate StashGraphs zip)
   path: bin/OCountStatistics.zip
-  sha256: 5a1de961524bd341d3e692e9ecf25f7d8c83d9dfc2701d8524ba68bdfd8fe9af
+  sha256: 87d9c2dfb5127a40ec8d99f7b5a7c52cd1a74ea4269d2b72252a88d2d6a4c021
   metadata:
     description: A plugin for providing locally computed, statistical insights and visualizations
       instance
