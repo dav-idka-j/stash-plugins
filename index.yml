@@ -9,7 +9,7 @@
 - id: OCountStatistics
   name: O-Count Statistics
   version: "1.0.3"
-  date: 2026-12-19 09:56:09
+  date: 2026-12-19 11:00:54
   path: bin/OCountStatistics.zip
   sha256: 87d9c2dfb5127a40ec8d99f7b5a7c52cd1a74ea4269d2b72252a88d2d6a4c021
   metadata:
@@ -21,7 +21,7 @@
 - id: StashGraphs
   name: StashGraphs
   version: "1.1.0"
-  date: 2026-01-01 11:20:43
+  date: 2026-12-19 09:52:15
   path: bin/StashGraphs.zip
   sha256: 597d5feb09da17ff282953c708c0340eb1f87492bb16197a99aacff6c5c3f617
   metadata:
@@ -29,9 +29,9 @@
 - id: Unwind
   name: Unwind
   version: "0.2.0"
-  date: 2026-12-19 09:46:25
+  date: 2026-12-19 11:02:55
   path: bin/Unwind.zip
-  sha256: c4ca9618d9d01cfde238beabaccb3255948e50122cad914e270c0baa1b6780e9
+  sha256: 6abe470897400f4dfe2b3a5541069c4252e8a78756bcec908df49388b16e15a4
   metadata:
     description: A "year in review" plugin
   requires:
