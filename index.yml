@@ -9,7 +9,7 @@
 - id: OCountStatistics
   name: O-Count Statistics
   version: "1.0.3"
-  date: 2026-12-19 09:46:19
+  date: 2026-12-19 09:56:09
   path: bin/OCountStatistics.zip
   sha256: 87d9c2dfb5127a40ec8d99f7b5a7c52cd1a74ea4269d2b72252a88d2d6a4c021
   metadata:
@@ -28,7 +28,7 @@
     description: Charting UI helper library
 - id: Unwind
   name: Unwind
-  version: "0.1.1"
+  version: "0.2.0"
   date: 2026-12-19 09:46:25
   path: bin/Unwind.zip
   sha256: c4ca9618d9d01cfde238beabaccb3255948e50122cad914e270c0baa1b6780e9
