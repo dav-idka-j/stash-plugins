@@ -28,7 +28,7 @@
     description: Charting UI helper library
 - id: Unwind
   name: Unwind
-  version: "0.2.0"
+  version: "1.0.0"
   date: 2026-12-19 11:02:55
   path: bin/Unwind.zip
   sha256: 6abe470897400f4dfe2b3a5541069c4252e8a78756bcec908df49388b16e15a4
