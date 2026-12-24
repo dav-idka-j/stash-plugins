@@ -37,3 +37,17 @@ To build all plugins and update `index.yml`:
 ```bash
 make
 ```
+
+## Testing Unwind
+
+The Unwind tests live in `tests/unwind/`, outside `plugins/Unwind/`, so they are not included in the plugin archives. They use Node.js and have no additional package dependencies.
+
+From the repository root, run the complete Unwind test suite:
+```bash
+node tests/unwind/run.cjs
+```
+
+To run an individual test file:
+```bash
+node tests/unwind/test-unwind-debug.cjs
+```

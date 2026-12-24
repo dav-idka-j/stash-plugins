@@ -5,43 +5,88 @@
     console.log("Unwind Plugin is already loaded");
     return;
   }
+
   window.stashUnwindPluginLoaded = true;
   console.log("Unwind Plugin started");
 
-  const PLUGIN_ID = "Unwind";
-  const MAX_SECTIONS = 12;
+  const DEBUG = false;
+  const MAX_SECTIONS = 6;
+  const MAX_CACHED_YEARS = 4;
   const MS_PER_DAY = 24 * 60 * 60 * 1000;
   const MONTHS = [
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
   ];
   const MONTHS_SHORT = MONTHS.map((month) => month.slice(0, 3));
-  const DEFAULT_SETTINGS = { ignoredTags: [], ignoredPerformers: [], ignoredGenders: [] };
-
-  let settings = { ...DEFAULT_SETTINGS };
+  let librarySummaryPromise = null;
+  let libraryDetailsPromise = null;
   let libraryPromise = null;
-  let currentStats = null;
-  let currentYear = null;
+  const statsCache = new Map();
+  let itemIndexCache = new WeakMap();
+  let statsRequestId = 0;
+  let statsPageId = 0;
 
-  const UNWIND_ITEMS_QUERY = `
-    query UnwindItems {
+  function getCachedStats(year) {
+    if (!statsCache.has(year)) return null;
+    const stats = statsCache.get(year);
+    // Map insertion order provides a small, dependency-free LRU cache.
+    statsCache.delete(year);
+    statsCache.set(year, stats);
+    return stats;
+  }
+
+  function cacheStats(year, stats) {
+    statsCache.delete(year);
+    statsCache.set(year, stats);
+    while (statsCache.size > MAX_CACHED_YEARS) {
+      statsCache.delete(statsCache.keys().next().value);
+    }
+  }
+
+  // Load lightweight library data first; relationship-heavy details are merged later.
+  const UNWIND_SUMMARY_QUERY = `
+    query UnwindSummary {
       findScenes(filter: {per_page: -1}) {
         scenes {
           __typename id title date created_at rating100 o_history play_history
           files { duration }
-          performers { id name image_path gender }
-          tags { id name image_path }
-          studio { id name image_path }
           paths { screenshot preview }
         }
       }
       findImages(filter: {per_page: -1}) {
         images {
-          __typename id title date created_at rating100
-          performers { id name image_path gender }
+          __typename id created_at
+          paths { thumbnail image }
+        }
+      }
+    }
+  `;
+
+  const UNWIND_DETAILS_QUERY = `
+    query UnwindDetails {
+      findScenes(filter: {per_page: -1}) {
+        scenes {
+          __typename id
+          performers { id name image_path }
           tags { id name image_path }
           studio { id name image_path }
-          paths { thumbnail preview image }
+        }
+      }
+      findImages(filter: {per_page: -1}) {
+        images {
+          __typename id
+          performers { id }
+          tags { id }
         }
       }
     }
@@ -122,15 +167,6 @@
     return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   }
 
-  function formatDuration(seconds) {
-    if (!Number.isFinite(seconds) || seconds < 0) return "Unknown";
-    if (seconds < 60) return `${Math.round(seconds)}s`;
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = Math.round(seconds % 60);
-    if (minutes < 60) return `${minutes}m ${remainingSeconds}s`;
-    return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
-  }
-
   function itemImage(item) {
     return item?.paths?.screenshot || item?.paths?.thumbnail || item?.paths?.image || null;
   }
@@ -144,54 +180,62 @@
   function entityUrl(type, id) { return `/${type}/${id}`; }
   function titleOf(item) { return item?.title || `${itemType(item)} #${item?.id || "unknown"}`; }
 
-  function normalizedList(value) {
-    const values = Array.isArray(value) ? value : String(value || "").split(",");
-    return values.map((entry) => String(entry).trim().toLowerCase()).filter(Boolean);
+  function eventTimestamp(event) {
+    return event.timestamp ?? new Date(event.event).getTime();
   }
 
-  function itemMatchesList(item, field, list) {
-    if (list.length === 0) return false;
-    return asArray(item?.[field]).some((entry) => {
-      const id = String(entry.id || "").toLowerCase();
-      const name = String(entry.name || "").toLowerCase();
-      const gender = String(entry.gender || "").toLowerCase();
-      return list.some((wanted) => field === "performers"
-        ? wanted === id || wanted === name || wanted === gender
-        : wanted === id || wanted === name);
-    });
-  }
-
-  function itemAllowed(item) {
-    // Filters are media-level: ignoring a tag or gender hides carrying media.
-    return !(itemMatchesList(item, "tags", settings.ignoredTags) ||
-      itemMatchesList(item, "performers", settings.ignoredPerformers) ||
-      itemMatchesList(item, "performers", settings.ignoredGenders));
+  // Parse each item's histories once. The resulting event records are reused
+  // for year selection, comparisons, streaks, and timeline rendering.
+  function getItemIndex(item) {
+    const cached = itemIndexCache.get(item);
+    if (cached) return cached;
+    const byYear = new Map();
+    const years = new Set();
+    let firstO = null;
+    const addHistory = (field, type) => {
+      asArray(item[field]).forEach((eventDate) => {
+        const date = new Date(eventDate);
+        const timestamp = date.getTime();
+        if (!Number.isFinite(timestamp)) return;
+        const year = date.getFullYear();
+        const start = new Date(year, 0, 1);
+        const day = Math.floor((date - start) / MS_PER_DAY);
+        const event = {
+          item, event: eventDate, type, timestamp, key: dateKey(date), year,
+          month: date.getMonth(), week: Math.floor(Math.max(0, day) / 7),
+        };
+        if (!byYear.has(year)) {
+          byYear.set(year, { o: [], play: [] });
+          years.add(year);
+        }
+        byYear.get(year)[type].push(event);
+        if (type === "o" && (!firstO || timestamp < firstO.timestamp)) firstO = event;
+      });
+    };
+    addHistory("o_history", "o");
+    addHistory("play_history", "play");
+    const createdDate = new Date(item.created_at);
+    const createdAt = createdDate.getTime();
+    const releaseMatch = typeof item.date === "string" ? item.date.match(/^\s*(\d{4})/) : null;
+    const parsedReleaseYear = releaseMatch ? Number.parseInt(releaseMatch[1], 10) : null;
+    const index = {
+      byYear, years, firstO,
+      createdAt, createdYear: Number.isFinite(createdAt) ? createdDate.getFullYear() : null,
+      releaseYear: parsedReleaseYear >= 1900 && parsedReleaseYear <= 2200 ? parsedReleaseYear : null,
+    };
+    itemIndexCache.set(item, index);
+    return index;
   }
 
   function eventsForYear(items, year, field) {
     const events = [];
+    const numericYear = Number(year);
+    const type = field === "o_history" ? "o" : "play";
     items.forEach((item) => {
-      asArray(item[field]).forEach((eventDate) => {
-        if (dateYear(eventDate) === Number(year)) {
-          events.push({ item, event: eventDate, type: field === "o_history" ? "o" : "play" });
-        }
-      });
+      const yearEvents = getItemIndex(item).byYear.get(numericYear);
+      if (yearEvents) yearEvents[type].forEach((event) => events.push(event));
     });
-    return events.sort((a, b) => new Date(a.event) - new Date(b.event));
-  }
-
-  function countBy(events, getter) {
-    const counts = new Map();
-    events.forEach((event) => {
-      const key = getter(event.item);
-      if (key !== undefined && key !== null) counts.set(key, (counts.get(key) || 0) + 1);
-    });
-    return counts;
-  }
-
-  function topEntries(counts, limit = 5) {
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).slice(0, limit);
+    return events.sort((a, b) => a.timestamp - b.timestamp);
   }
 
   function seedableRandom(seed) {
@@ -199,26 +243,74 @@
     return value - Math.floor(value);
   }
 
+  function shuffled(values, seed) {
+    const result = [...values];
+    for (let index = result.length - 1; index > 0; index--) {
+      const swapIndex = Math.floor(seedableRandom(seed + index * 101) * (index + 1));
+      [result[index], result[swapIndex]] = [result[swapIndex], result[index]];
+    }
+    return result;
+  }
+
+  function getYearImageOrder(stats) {
+    if (Array.isArray(stats.yearImageOrder)) return stats.yearImageOrder;
+    const year = Number(stats.year) || 0;
+    const items = [
+      ...asArray(stats.oEvents).map((event) => event.item),
+      ...asArray(stats.playEvents).map((event) => event.item),
+      ...asArray(stats.scenes).filter((item) => getItemIndex(item).createdYear === year),
+      ...asArray(stats.images).filter((item) => getItemIndex(item).createdYear === year),
+    ];
+    const images = uniqueBy(items, (item) => itemImage(item)).map(itemImage);
+    if (stats.totalOCountsImage && !images.includes(stats.totalOCountsImage)) images.unshift(stats.totalOCountsImage);
+    stats.yearImageOrder = shuffled(images, year);
+    return stats.yearImageOrder;
+  }
+
+  function markYearImageUsed(stats, image) {
+    if (!image) return;
+    if (!stats.usedYearImages) stats.usedYearImages = new Set();
+    stats.usedYearImages.add(image);
+  }
+
+  function nextYearImage(stats, preferred = null) {
+    const images = getYearImageOrder(stats);
+    if (!stats.usedYearImages) stats.usedYearImages = new Set();
+    const used = stats.usedYearImages;
+    if (preferred && !used.has(preferred)) {
+      used.add(preferred);
+      return preferred;
+    }
+    if (!images.length) return null;
+    const cursor = stats.yearImageCursor || 0;
+    for (let offset = 0; offset < images.length; offset++) {
+      const index = (cursor + offset) % images.length;
+      const image = images[index];
+      if (!used.has(image)) {
+        used.add(image);
+        stats.yearImageCursor = index + 1;
+        return image;
+      }
+    }
+    const image = images[cursor % images.length];
+    stats.yearImageCursor = cursor + 1;
+    return image;
+  }
+
   // =================
   // Data calculations
   // =================
 
   function calculateGeneralStats(stats, oEvents, scenes, images, year) {
-    const newScenes = scenes.filter((scene) => dateYear(scene.created_at) === year);
-    const newImages = images.filter((image) => dateYear(image.created_at) === year);
-    const yearItems = uniqueBy(oEvents.filter((event) => itemImage(event.item)),
-      (event) => `${itemType(event.item)}-${event.item.id}`).map((event) => event.item);
-    const randomIndex = yearItems.length ? Math.floor(seedableRandom(year) * yearItems.length) : 0;
+    const newScenes = scenes.filter((scene) => getItemIndex(scene).createdYear === year);
+    const newImages = images.filter((image) => getItemIndex(image).createdYear === year);
+    const yearImageOrder = getYearImageOrder(stats);
     stats.newScenes = newScenes.length;
     stats.newScenesImage = newScenes[0] ? itemImage(newScenes[0]) : null;
     stats.newImages = newImages.length;
     stats.newImagesImage = newImages[0] ? itemImage(newImages[0]) : null;
     stats.totalOCounts = oEvents.length;
-    stats.totalOCountsImage = yearItems[randomIndex] ? itemImage(yearItems[randomIndex]) : null;
-    const counts = countBy(oEvents, (item) => item.id);
-    const top = topEntries(counts, 1)[0];
-    const topItem = top ? oEvents.find((event) => event.item.id === top[0])?.item : null;
-    stats.topOScene = topItem ? { ...topItem, count: top[1], image_path: itemImage(topItem) } : null;
+    stats.totalOCountsImage = yearImageOrder[0] || null;
     stats.newScenesItems = newScenes;
     stats.newImagesItems = newImages;
   }
@@ -300,8 +392,8 @@
       stats.yearOverYear = null;
       return;
     }
-    const currentNewScenes = scenes.filter((scene) => dateYear(scene.created_at) === year).length;
-    const previousNewScenes = scenes.filter((scene) => dateYear(scene.created_at) === previousYear).length;
+    const currentNewScenes = scenes.filter((scene) => getItemIndex(scene).createdYear === year).length;
+    const previousNewScenes = scenes.filter((scene) => getItemIndex(scene).createdYear === previousYear).length;
     const currentPerformers = entityMap(oEvents.length ? oEvents : playEvents, "performers");
     const previousPerformers = entityMap(previousOEvents.length ? previousOEvents : previousPlayEvents, "performers");
     const averageRating = (events) => {
@@ -330,8 +422,13 @@
     const monthlyPlays = Array(12).fill(0);
     const activeWeeks = new Set();
     const record = (event, target) => {
-      const date = new Date(event.event);
-      if (Number.isNaN(date.getTime())) return;
+      if (Number.isInteger(event.month) && Number.isInteger(event.week)) {
+        target[event.month]++;
+        activeWeeks.add(event.week);
+        return;
+      }
+      const date = new Date(eventTimestamp(event));
+      if (!Number.isFinite(date.getTime())) return;
       target[date.getMonth()]++;
       const start = new Date(date.getFullYear(), 0, 1);
       const day = Math.floor((date - start) / MS_PER_DAY);
@@ -360,9 +457,9 @@
     if (!events.length) { stats.libraryAgeSplit = null; return; }
     const groups = { current: new Map(), older: new Map() };
     events.forEach((event) => {
-      const created = new Date(event.item.created_at);
-      if (Number.isNaN(created.getTime())) return;
-      const group = created.getFullYear() === year ? groups.current : groups.older;
+      const createdYear = getItemIndex(event.item).createdYear;
+      if (createdYear === null) return;
+      const group = createdYear === year ? groups.current : groups.older;
       const key = `${itemType(event.item)}-${event.item.id}`;
       if (!group.has(key)) group.set(key, { item: event.item, count: 0 });
       group.get(key).count++;
@@ -390,9 +487,8 @@
     const years = new Map();
     let missingCount = 0;
     events.forEach((event) => {
-      const match = typeof event.item.date === "string" ? event.item.date.match(/^\s*(\d{4})/) : null;
-      const releaseYear = match ? Number.parseInt(match[1], 10) : null;
-      if (!releaseYear || releaseYear < 1900 || releaseYear > 2200) { missingCount++; return; }
+      const releaseYear = getItemIndex(event.item).releaseYear;
+      if (!releaseYear) { missingCount++; return; }
       if (!years.has(releaseYear)) years.set(releaseYear, { count: 0, items: new Map() });
       const entry = years.get(releaseYear);
       entry.count++;
@@ -411,8 +507,7 @@
     }
     stats.releaseEra = {
       metricLabel: useOCounts ? "Big Os" : "Plays", labels: chartCounts.map((entry) => String(entry.year)),
-      data: chartCounts.map((entry) => entry.count), years: counts, topYear: top.year, topCount: top.count,
-      topPct: Math.round((top.count / sum(counts.map((entry) => entry.count))) * 100),
+      data: chartCounts.map((entry) => entry.count), topYear: top.year, topCount: top.count,
       topItems: top.items.slice(0, 4), missingCount,
     };
   }
@@ -420,7 +515,7 @@
   function calculateStreaks(stats, oEvents, year) {
     const byDay = new Map();
     oEvents.forEach((event) => {
-      const key = dateKey(event.event);
+      const key = event.key || dateKey(event.event);
       if (!key) return;
       if (!byDay.has(key)) byDay.set(key, []);
       byDay.get(key).push(event);
@@ -470,7 +565,7 @@
     stats.longestDrySpell = bestDrySpell;
   }
 
-  function calculateTagStats(stats, scenes, images, oEvents, previousOEvents, year) {
+  function calculateTagStats(stats, scenes, images, oEvents, previousOEvents) {
     if (!oEvents.length) { stats.topTags = []; stats.top3Tags = []; return; }
     const contributing = uniqueBy(oEvents, (event) => `${itemType(event.item)}-${event.item.id}`);
     const contributingIds = new Set(contributing.map((event) => `${itemType(event.item)}-${event.item.id}`));
@@ -486,7 +581,7 @@
     oEvents.forEach((event) => asArray(event.item.tags).forEach((tag) => {
       const entry = ensureTag(tag);
       entry.rawOCount++;
-      entry.byMonth[new Date(event.event).getMonth()]++;
+      entry.byMonth[Number.isInteger(event.month) ? event.month : new Date(event.event).getMonth()]++;
       entry.contributingItems.add(`${itemType(event.item)}-${event.item.id}`);
       if (!entry.representativeImage && itemImage(event.item)) entry.representativeImage = itemImage(event.item);
     }));
@@ -502,25 +597,27 @@
       // Add-one smoothing and a floor prevent rare tags from dominating.
       const outsidePrevalence = (outsideTagCount + 1) / (outsideCount + 2);
       const weight = 1 / (outsidePrevalence + 0.05);
-      return { ...entry, contributingItems: entry.contributingItems.size, outsideItems: outsideTagCount,
-        outsidePrevalence, weight, weightedScore: entry.rawOCount * weight,
-        image_path: entry.image_path || entry.representativeImage,
-        isNew: entry.previousCount === 0 && outsideTagCount === 0 };
+      return {
+        id: entry.id, name: entry.name, image_path: entry.image_path || entry.representativeImage,
+        rawOCount: entry.rawOCount, byMonth: entry.byMonth,
+        contributingItems: entry.contributingItems.size, weightedScore: entry.rawOCount * weight,
+        isNew: entry.previousCount === 0 && outsideTagCount === 0,
+      };
     });
     result.sort((a, b) => b.weightedScore - a.weightedScore || b.rawOCount - a.rawOCount || a.name.localeCompare(b.name));
     stats.topTags = result.slice(0, 5);
     stats.top3Tags = result.slice(0, 3);
-    stats.tagNote = `Associated with ${year} activity; tags are not summed because media can have several tags.`;
   }
 
   function calculateSessions(stats, playEvents, oEvents) {
     const source = playEvents.length ? playEvents : oEvents;
-    const sorted = [...source].sort((a, b) => new Date(a.event) - new Date(b.event));
+    // eventsForYear already returns events in chronological order.
+    const sorted = source;
     const sessions = [];
     let session = [];
     sorted.forEach((event) => {
-      const time = new Date(event.event).getTime();
-      if (session.length && time - new Date(session[session.length - 1].event).getTime() > 2 * 60 * 60 * 1000) {
+      const time = eventTimestamp(event);
+      if (session.length && time - eventTimestamp(session[session.length - 1]) > 2 * 60 * 60 * 1000) {
         if (session.length) sessions.push(session);
         session = [];
       }
@@ -530,38 +627,22 @@
     const durations = [];
     sessions.forEach((events) => {
       if (events.length < 2) return;
-      const start = new Date(events[0].event).getTime();
-      const end = new Date(events[events.length - 1].event).getTime();
+      const start = eventTimestamp(events[0]);
+      const end = eventTimestamp(events[events.length - 1]);
       if (end > start) durations.push((end - start) / 1000);
     });
     stats.sessionDurations = durations;
-    const starterCounts = new Map();
-    const enderCounts = new Map();
-    const addPerformer = (map, performer) => {
-      if (!map.has(performer.id)) map.set(performer.id, { ...performer, count: 0 });
-      map.get(performer.id).count++;
-    };
-    sessions.forEach((events) => {
-      const sceneEvents = uniqueBy(events, (event) => event.item.id);
-      if (sceneEvents.length < 2) return;
-      asArray(sceneEvents[0].item.performers).forEach((performer) => addPerformer(starterCounts, performer));
-      asArray(sceneEvents[sceneEvents.length - 1].item.performers).forEach((performer) => addPerformer(enderCounts, performer));
-    });
-    const simplify = (map) => Array.from(map.values())
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 5);
-    stats.sessionStarters = simplify(starterCounts);
-    stats.sessionEnders = simplify(enderCounts);
   }
 
   function calculateSleeperHits(stats, scenes, year) {
     const threshold = 365 * MS_PER_DAY;
     stats.sleeperHits = scenes.map((scene) => {
-      const history = asArray(scene.o_history).map((value) => new Date(value).getTime()).filter(Number.isFinite).sort((a, b) => a - b);
-      const created = new Date(scene.created_at).getTime();
-      if (!history.length || !Number.isFinite(created)) return null;
-      const first = history[0];
-      if (new Date(first).getFullYear() !== year || first - created < threshold) return null;
-      return { ...scene, firstOAt: first, ageDays: Math.floor((first - created) / MS_PER_DAY), image_path: itemImage(scene) };
+      const index = getItemIndex(scene);
+      const firstEvent = index.firstO;
+      if (!firstEvent || !Number.isFinite(index.createdAt)) return null;
+      const first = firstEvent.timestamp;
+      if (firstEvent.year !== year || first - index.createdAt < threshold) return null;
+      return { ...scene, firstOAt: first, ageDays: Math.floor((first - index.createdAt) / MS_PER_DAY), image_path: itemImage(scene) };
     }).filter(Boolean).sort((a, b) => b.ageDays - a.ageDays).slice(0, 5);
   }
 
@@ -616,21 +697,22 @@
     oEvents.forEach((event) => {
       const studio = event.item.studio;
       if (!studio) return;
-      if (!studios.has(studio.id)) studios.set(studio.id, { ...studio, count: 0, scenes: new Set() });
+      if (!studios.has(studio.id)) studios.set(studio.id, { ...studio, count: 0, scenes: new Set(), media: null });
       const entry = studios.get(studio.id);
       entry.count++;
       entry.scenes.add(event.item.id);
+      if (!entry.media && itemImage(event.item)) entry.media = event.item;
     });
     stats.topStudios = Array.from(studios.values())
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 5)
       .map((studio) => ({ ...studio, sceneCount: studio.scenes.size, scenes: undefined }));
   }
 
-  function profileCandidate(name, eligible, strength, reason, stats) {
-    return { name, eligible, score: eligible ? 100 + strength : strength / 10, reason, stats };
+  function profileCandidate(name, eligible, strength, stats) {
+    return { name, eligible, score: eligible ? 100 + strength : strength / 10, stats };
   }
 
-  function calculateStashProfile(stats, scenes, images, oEvents, playEvents, newScenes, newImages, year) {
+  function calculateStashProfile(stats, oEvents, playEvents, newScenes, newImages, year) {
     const useOCounts = oEvents.length > 0;
     const events = useOCounts ? oEvents : playEvents;
     if (!events.length && !newScenes.length && !newImages.length) { stats.stashProfile = null; return; }
@@ -647,12 +729,16 @@
     const topTagShare = activityCount && tags.size
       ? Math.max(...Array.from(tags.values()).map((entry) => entry.count)) / activityCount : 0;
     const selectedYear = year || dateYear(events[0]?.event) || new Date().getFullYear();
-    const recent = activityCount
-      ? events.filter((event) => dateYear(event.item.created_at) === selectedYear).length / activityCount : 0;
-    const older = activityCount ? events.filter((event) => {
-      const createdYear = dateYear(event.item.created_at);
-      return createdYear && createdYear < selectedYear;
-    }).length / activityCount : 0;
+    const createdYear = (item) => getItemIndex(item).createdYear;
+    let recentCount = 0;
+    let olderCount = 0;
+    events.forEach((event) => {
+      const itemYear = createdYear(event.item);
+      if (itemYear === selectedYear) recentCount++;
+      else if (itemYear && itemYear < selectedYear) olderCount++;
+    });
+    const recent = activityCount ? recentCount / activityCount : 0;
+    const older = activityCount ? olderCount / activityCount : 0;
     const durations = stats.sessionDurations || [];
     const shortSessionShare = durations.length ? durations.filter((duration) => duration < 300).length / durations.length : 0;
     const longSessionShare = durations.length ? durations.filter((duration) => duration > 1800).length / durations.length : 0;
@@ -673,11 +759,6 @@
       newScenes.length ? `${newScenes.length} new scenes` : null,
       newImages.length ? `${newImages.length} new images` : null,
     ].filter(Boolean);
-    const recentCount = events.filter((event) => dateYear(event.item.created_at) === selectedYear).length;
-    const olderCount = events.filter((event) => {
-      const createdYear = dateYear(event.item.created_at);
-      return createdYear && createdYear < selectedYear;
-    }).length;
     const shortSessionCount = durations.filter((duration) => duration < 300).length;
     const longSessionCount = durations.filter((duration) => duration > 1800).length;
     const shortVideoCount = durationEvents.filter((event) => itemDuration(event.item) < 30).length;
@@ -686,59 +767,67 @@
     const topPerformer = Array.from(performers.values()).sort((a, b) => b.count - a.count)[0] || null;
     const topTag = Array.from(tags.values()).sort((a, b) => b.count - a.count)[0] || null;
     const candidates = [
+      // A year focused on growing the library.
       profileCandidate("The Curator", added >= 3 && added > activityCount * 0.75,
-        Math.min(100, added * 5 + (added / activityDenominator) * 20), "A year focused on growing the library.",
+        Math.min(100, added * 5 + (added / activityDenominator) * 20),
         [additionStats, ...additionBreakdown]),
+      // Lots of plays from an established collection.
       profileCandidate("The Back-Catalog Buff", activityCount >= 5 && added < activityCount * 0.5,
-        Math.min(100, activityCount * 2 + (1 - added / activityDenominator) * 30), "Lots of plays from an established collection.",
+        Math.min(100, activityCount * 2 + (1 - added / activityDenominator) * 30),
         [activityStats, `${pct(older)} from older additions`, additionStats]),
+      // High variety across scenes, performers, and tags.
       profileCandidate("The Explorer", uniqueCount >= 8 && repeatShare < 0.6,
-        Math.min(100, uniqueCount * 3 + (1 - repeatShare) * 30), "High variety across scenes, performers, and tags.",
+        Math.min(100, uniqueCount * 3 + (1 - repeatShare) * 30),
         [uniqueStats, `${pct(1 - repeatShare)} one-time scenes`, `${performers.size} performers · ${tags.size} tags`]),
+      // A strong repeat-favorite streak.
       profileCandidate("The Comfort Rewatcher", activityCount >= 5 && repeatShare >= 0.5,
-        Math.min(100, repeatShare * 100 + activityCount), "A strong repeat-favorite streak.",
+        Math.min(100, repeatShare * 100 + activityCount),
         [activityStats, `${pct(repeatShare)} repeat activity`, uniqueStats]),
+      // A busy year for both collecting and viewing.
       profileCandidate("The All-Rounder", added >= 3 && activityCount >= 5 && added / activityDenominator >= 0.25 && added / activityDenominator <= 2,
-        Math.min(100, Math.min(added, activityCount) * 5 + 30), "A busy year for both collecting and viewing.",
+        Math.min(100, Math.min(added, activityCount) * 5 + 30),
         [additionStats, activityStats]),
+      // A quieter year across both measures.
       profileCandidate("The Casual Browser", added < 5 && activityCount < 10,
-        50 + Math.max(0, 10 - activityCount) * 2 + Math.max(0, 5 - added) * 2, "A quieter year across both measures.",
+        50 + Math.max(0, 10 - activityCount) * 2 + Math.max(0, 5 - added) * 2,
         [additionStats, activityStats]),
+      // Activity concentrated in particular interests.
       profileCandidate("The Specialist", topPerformerShare >= 0.3 || topTagShare >= 0.3,
-        Math.min(100, Math.max(topPerformerShare, topTagShare) * 150), "Activity concentrated in particular interests.",
+        Math.min(100, Math.max(topPerformerShare, topTagShare) * 150),
         [`${pct(Math.max(topPerformerShare, topTagShare))} top-interest share`,
           topPerformer ? `${topPerformer.name}: ${topPerformer.count}` : null,
           topTag ? `${topTag.name}: ${topTag.count}` : null].filter(Boolean)),
+      // Plays skewed toward newer additions.
       profileCandidate("The New-Arrival Fan", recent >= 0.5 && activityCount >= 3, recent * 100,
-        "Plays skewed toward newer additions.",
         [`${pct(recent)} from ${selectedYear} additions`, `${recentCount} recent activities`, additionStats]),
+      // Plays skewed toward older parts of the collection.
       profileCandidate("The Nostalgia Replayer", older >= 0.5 && activityCount >= 3, older * 100,
-        "Plays skewed toward older parts of the collection.",
         [`${pct(older)} from older additions`, `${olderCount} older-library activities`]),
+      // A lot of short (< 5 min) sessions.
       profileCandidate("The Quickie", durations.length >= 3 && shortSessionShare >= 0.5, shortSessionShare * 100,
-        "A lot of short (< 5 min) sessions.",
         [`${pct(shortSessionShare)} sessions under 5 min`, `${shortSessionCount} short sessions`, `${durations.length} timed sessions`]),
+      // A lot of long (> 30 min) sessions.
       profileCandidate("The Marathoner", durations.length >= 3 && longSessionShare >= 0.25, longSessionShare * 200,
-        "A lot of long (> 30 min) sessions.",
         [`${pct(longSessionShare)} sessions over 30 min`, `${longSessionCount} long sessions`, `${durations.length} timed sessions`]),
+      // Preferred short content (< 30 sec).
       profileCandidate("The iPad Kid", durationEvents.length >= 3 && shortVideoShare >= 0.5, shortVideoShare * 100,
-        "Preferred short content (< 30 sec).",
         [`${pct(shortVideoShare)} videos under 30 sec`, `${shortVideoCount} short videos`, `${durationEvents.length} videos with durations`]),
+      // Preferred long content (> 1 hour).
       profileCandidate("The Cinephile", durationEvents.length >= 3 && longVideoShare >= 0.25, longVideoShare * 200,
-        "Preferred long content (> 1 hour).",
         [`${pct(longVideoShare)} videos over 1 hour`, `${longVideoCount} long videos`, `${durationEvents.length} videos with durations`]),
+      // A high percentage of low scores.
       profileCandidate("The Critic", ratedEvents.length >= 3 && lowRatingShare >= 0.4, lowRatingShare * 100,
-        "A high percentage of low scores.",
         [`${pct(lowRatingShare)} rated 40 or below`, `${lowRatingCount} low-rated scenes`, `${ratedEvents.length} rated scenes`]),
+      // Tagged a lot for the releases of this year.
       profileCandidate("The Librarian", tags.size >= 10 && averageTags >= 3,
-        Math.min(100, tags.size * 3 + averageTags * 5), "Tagged a lot for the releases of this year.",
+        Math.min(100, tags.size * 3 + averageTags * 5),
         [`${tags.size} tags`, `${averageTags.toFixed(1)} tags/item`]),
     ];
     candidates.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
     let selected = candidates[0];
     if (!selected.eligible) {
-      selected = profileCandidate("The All-Rounder", true, 20,
-        "A mix of collecting and viewing without a stronger pattern.", [additionStats, activityStats]);
+      // A mix of collecting and viewing without a stronger pattern.
+      selected = profileCandidate("The All-Rounder", true, 20, [additionStats, activityStats]);
       const index = candidates.findIndex((candidate) => candidate.name === selected.name);
       if (index >= 0) candidates[index] = selected;
       candidates.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
@@ -748,34 +837,82 @@
       metricLabel: useOCounts ? "Big Os" : "Plays" };
   }
 
-  function buildStats(data, year) {
-    const scenes = (data?.findScenes?.scenes || []).filter(itemAllowed);
-    const images = (data?.findImages?.images || []).filter(itemAllowed);
+  function buildTimeline(stats, oEvents) {
+    stats.timeline = Array(12).fill(0).map(() => []);
+    oEvents.forEach((event) => stats.timeline[Number.isInteger(event.month) ? event.month : new Date(event.event).getMonth()].push(event));
+  }
+
+  const SECTION_IDS = [
+    "profile", "comparison", "motion", "tags", "media", "performers", "streaks",
+    "libraryAge", "releaseEra", "sleeperHits", "deepCuts", "guiltyPleasures", "studios", "timeline",
+  ];
+
+  function createStatsBuilder(data, year, withInterestScores = false) {
+    const scenes = data?.findScenes?.scenes || [];
+    const images = data?.findImages?.images || [];
     const oEvents = eventsForYear(scenes, year, "o_history");
     const playEvents = eventsForYear(scenes, year, "play_history");
-    const previousOEvents = eventsForYear(scenes, year - 1, "o_history");
-    const previousPlayEvents = eventsForYear(scenes, year - 1, "play_history");
     const stats = { year, scenes, images, oEvents, playEvents };
     calculateGeneralStats(stats, oEvents, scenes, images, year);
-    calculateTopEntities(stats, oEvents, playEvents);
-    calculateYearOverYear(stats, scenes, oEvents, playEvents, previousOEvents, previousPlayEvents, year);
-    calculateMonthlyMomentum(stats, oEvents, playEvents);
-    calculateLibraryAgeSplit(stats, oEvents, playEvents, year);
-    calculateReleaseEra(stats, oEvents, playEvents);
-    calculateStreaks(stats, oEvents, year);
-    calculateTagStats(stats, scenes, images, oEvents, [...previousOEvents, ...previousPlayEvents], year);
-    calculateSessions(stats, playEvents, oEvents);
-    calculateSleeperHits(stats, scenes, year);
-    calculateDeepCuts(stats, scenes, images, oEvents);
-    calculateGuiltyPleasures(stats, oEvents);
-    calculateStudios(stats, oEvents);
-    calculateStashProfile(stats, scenes, images, oEvents, playEvents,
-      scenes.filter((scene) => dateYear(scene.created_at) === year),
-      images.filter((image) => dateYear(image.created_at) === year),
-      year);
-    stats.timeline = Array(12).fill(0).map(() => []);
-    oEvents.forEach((event) => stats.timeline[new Date(event.event).getMonth()].push(event));
-    return stats;
+    buildTimeline(stats, oEvents);
+
+    let previousEventsLoaded = false;
+    let previousOEvents = [];
+    let previousPlayEvents = [];
+    let topEntitiesCalculated = false;
+    let sessionsCalculated = false;
+    const calculated = new Set(["research", "timeline"]);
+    const ensurePreviousEvents = () => {
+      if (previousEventsLoaded) return;
+      previousOEvents = eventsForYear(scenes, year - 1, "o_history");
+      previousPlayEvents = eventsForYear(scenes, year - 1, "play_history");
+      previousEventsLoaded = true;
+    };
+    const ensureTopEntities = () => {
+      if (topEntitiesCalculated) return;
+      calculateTopEntities(stats, oEvents, playEvents);
+      topEntitiesCalculated = true;
+    };
+    const ensureSessions = () => {
+      if (sessionsCalculated) return;
+      calculateSessions(stats, playEvents, oEvents);
+      sessionsCalculated = true;
+    };
+    const ensureSection = (id) => {
+      if (calculated.has(id)) return;
+      switch (id) {
+        case "profile":
+          ensureSessions();
+          calculateStashProfile(stats, oEvents, playEvents,
+            stats.newScenesItems || [], stats.newImagesItems || [], year);
+          break;
+        case "comparison":
+          ensurePreviousEvents();
+          calculateYearOverYear(stats, scenes, oEvents, playEvents, previousOEvents, previousPlayEvents, year);
+          break;
+        case "motion": calculateMonthlyMomentum(stats, oEvents, playEvents); break;
+        case "tags":
+          ensurePreviousEvents();
+          calculateTagStats(stats, scenes, images, oEvents, [...previousOEvents, ...previousPlayEvents]);
+          break;
+        case "media":
+        case "performers": ensureTopEntities(); break;
+        case "streaks": calculateStreaks(stats, oEvents, year); break;
+        case "libraryAge": calculateLibraryAgeSplit(stats, oEvents, playEvents, year); break;
+        case "releaseEra": calculateReleaseEra(stats, oEvents, playEvents); break;
+        case "sleeperHits": calculateSleeperHits(stats, scenes, year); break;
+        case "deepCuts": calculateDeepCuts(stats, scenes, images, oEvents); break;
+        case "guiltyPleasures": calculateGuiltyPleasures(stats, oEvents); break;
+        case "studios": calculateStudios(stats, oEvents); break;
+        case "timeline": break;
+        default: return;
+      }
+      calculated.add(id);
+    };
+    const ensureAll = () => SECTION_IDS.forEach(ensureSection);
+    Object.defineProperty(stats, "ensureSection", { value: ensureSection, enumerable: false });
+    if (withInterestScores) stats.lightweightInterests = calculateLightweightInterests(stats);
+    return { stats, ensureSection, ensureAll };
   }
 
   // =================
@@ -807,31 +944,17 @@
     const image = itemImage(item) || item.image_path;
     const preview = itemPreview(item);
     const type = itemType(item);
+    const title = titleOf(item);
     const fallback = `<span class="unwind-image-fallback" aria-hidden="true">✦</span>`;
     return `<a href="${entityUrl(type === "Image" ? "images" : "scenes", item.id)}" class="unwind-clickable unwind-media-card unwind-hover-lift ${extraClass}">
       <div class="unwind-media-visual unwind-preview ${image ? "" : "no-image"}" ${preview ? `data-preview="${escapeHtml(preview)}" data-kind="${type}"` : ""} style="${imageStyle(image)}">
-        ${image ? "" : fallback}<span class="unwind-media-label">${renderContent(label || "")}</span>
-      </div><div class="unwind-media-card-body"><strong>${escapeHtml(titleOf(item))}</strong>
+        ${image ? "" : fallback}${label ? `<span class="unwind-media-label">${renderContent(label)}</span>` : ""}
+      </div><div class="unwind-media-card-body"><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong>
       ${meta ? `<span>${renderContent(meta)}</span>` : ""}</div></a>`;
   }
 
-  function entityCard(entity, type, label, meta, extraClass = "") {
-    const image = entity.image_path || entity.image;
-    return `<a href="${entityUrl(type, entity.id)}" class="unwind-clickable unwind-entity-card unwind-hover-lift ${extraClass}">
-      <div class="unwind-entity-image ${image ? "" : "no-image"}" style="${imageStyle(image)}">
-      ${image ? "" : `<span class="unwind-image-fallback" aria-hidden="true">✦</span>`}</div>
-      <div class="unwind-entity-body"><span class="unwind-kpi-label">${renderContent(label)}</span>
-      <strong>${escapeHtml(entity.name || entity.title || "Unknown")}</strong>${meta ? `<span>${renderContent(meta)}</span>` : ""}</div></a>`;
-  }
-
-  function mediaGrid(items, labeler, metaer) {
-    if (!items?.length) return `<p class="unwind-empty">No media with images or activity for this card.</p>`;
-    return `<div class="unwind-media-grid">${items.map((item) =>
-      mediaCard(item, labeler?.(item) || "", metaer?.(item) || "")).join("")}</div>`;
-  }
-
-  function kpi(label, value, meta = "") {
-    return `<div class="unwind-kpi-tile"><div class="unwind-kpi-label">${renderContent(label)}</div>
+  function kpi(label, value, meta = "", image = null, hover = false) {
+    return `<div class="unwind-kpi-tile${image ? " unwind-kpi-tile-with-image" : ""}${hover ? " unwind-hover-lift" : ""}"${image ? ` style="${imageStyle(image)}"` : ""}><div class="unwind-kpi-label">${renderContent(label)}</div>
       <div class="unwind-kpi-value">${value}</div>${meta ? `<div class="unwind-kpi-meta">${meta}</div>` : ""}</div>`;
   }
 
@@ -840,12 +963,14 @@
   // =================
 
   function renderGeneralStats(stats) {
+    markYearImageUsed(stats, stats.newScenesImage);
+    markYearImageUsed(stats, stats.newImagesImage);
     const boxes = [
       { title: SCENE_ICON, subtitle: "Added", value: stats.newScenes, image: stats.newScenesImage, empty: "No new scenes" },
-      { title: O_COUNT_SYMBOL, subtitle: "Achieved", value: stats.totalOCounts, image: stats.totalOCountsImage, empty: `No ${O_COUNT_SYMBOL}` },
+      { title: O_COUNT_SYMBOL, subtitle: "Achieved", value: stats.totalOCounts, image: nextYearImage(stats), empty: `No ${O_COUNT_SYMBOL}` },
       { title: IMAGE_ICON, subtitle: "Added", value: stats.newImages, image: stats.newImagesImage, empty: "No new images" },
     ];
-    return section("research-material", "Research Material", "The year in three numbers",
+    return section("research-material", "Annual Inventory", "",
       `<div class="stat-box-container">${boxes.map((box) => `<div class="stat-box unwind-hover-lift ${box.image ? "" : "no-image"}" style="${imageStyle(box.image)}">
         <div class="stat-box-overlay">${box.image ? "" : `<span class="unwind-image-fallback" aria-hidden="true">✦</span>`}
         <div class="stat-box-value">${box.value}</div><div class="stat-box-title">${box.title}</div>
@@ -855,35 +980,37 @@
   function renderYearOverYear(stats) {
     const data = stats.yearOverYear;
     if (!data) return "";
-    const delta = (metric, label) => {
+    const delta = (metric, label, imageProvider = () => null) => {
       if (!metric) return "";
+      const image = imageProvider();
       const difference = formatNumber(metric.delta);
       const numericDifference = Number(difference);
       const sign = numericDifference > 0 ? "+" : "";
       const className = numericDifference > 0 ? "up" : numericDifference < 0 ? "down" : "flat";
       const percent = metric.pct !== null ? ` (${sign}${metric.pct}%)` : "";
-      return kpi(label, formatNumber(metric.current), `<span class="unwind-delta unwind-delta-${className}">${sign}${difference}${percent}</span> vs ${data.previousYear}`);
+      return kpi(label, formatNumber(metric.current), `<span class="unwind-delta unwind-delta-${className}">${sign}${difference}${percent}</span> vs ${data.previousYear}`, image, true);
     };
-    const riser = (label, entity, falling = false) => {
+    const riser = (label, entity, falling = false, imageProvider = () => null) => {
       if (!entity) return "";
-      return `<div class="unwind-kpi-tile unwind-riser-tile"><div class="unwind-kpi-label">${label}</div>
+      const image = imageProvider(entity.image_path);
+      const tileImage = image || entity.image_path;
+      return `<div class="unwind-kpi-tile unwind-riser-tile unwind-hover-lift${tileImage ? " unwind-kpi-tile-with-image" : ""}"${tileImage ? ` style="${imageStyle(tileImage)}"` : ""}><div class="unwind-kpi-label">${label}</div>
         <div class="unwind-kpi-value unwind-kpi-value-text">${escapeHtml(entity.name)}</div>
         <div class="unwind-kpi-meta"><span class="unwind-delta ${falling ? "unwind-delta-down" : "unwind-delta-up"}">${falling ? "−" : "+"}${entity.diff}</span> · ${entity.previous} → ${entity.current} ${O_COUNT_SYMBOL}</div></div>`;
     };
-    return section("then-and-now", "Then & Now",
-      `Compared with ${data.previousYear}. Rising/falling tags and performers are the biggest year-over-year changes in ${O_COUNT_SYMBOL}.`,
-      `<div class="unwind-kpi-grid">${delta(data.oCounts, htmlContent(O_COUNT_SYMBOL))}${delta(data.plays, htmlContent(PLAY_SYMBOL))}
-      ${data.averageRating ? delta(data.averageRating, "Avg rating") : ""}${riser("Rising performer", data.risingPerformer)}
-      ${riser("Rising tag", data.risingTag)}${riser("Biggest tag drop", data.fallingTag, true)}</div>`);
+    return section("then-and-now", "Then & Now", "",
+      `<div class="unwind-kpi-grid unwind-then-now-grid">${delta(data.oCounts, htmlContent(O_COUNT_SYMBOL), () => nextYearImage(stats))}${delta(data.plays, htmlContent(PLAY_SYMBOL), () => nextYearImage(stats))}
+      ${data.averageRating ? delta(data.averageRating, "Avg rating", () => nextYearImage(stats)) : ""}${riser("Rising performer", data.risingPerformer, false, (preferred) => nextYearImage(stats, preferred))}
+      ${riser("Rising tag", data.risingTag, false, (preferred) => nextYearImage(stats, preferred))}${riser("Biggest tag drop", data.fallingTag, true, (preferred) => nextYearImage(stats, preferred))}</div>`);
   }
 
   function renderMonthlyMomentum(stats) {
     const data = stats.monthlyMomentum;
     if (!data || (!data.activeWeeks && !data.monthlyOCounts.some(Boolean) && !data.monthlyPlays.some(Boolean))) return "";
     const busiest = data.busiestMonth;
-    return section("a-year-in-motion", "A Year in Motion", `${PLAY_SYMBOL} and ${O_COUNT_SYMBOL} across the year · active days intentionally omitted`,
-      `<div class="unwind-kpi-grid unwind-kpi-grid-compact">${kpi("Busiest month", busiest ? escapeHtml(busiest.name) : "N/A", busiest ? `${busiest.oCounts} ${O_COUNT_SYMBOL} · ${busiest.plays} ${PLAY_SYMBOL}` : "")}
-      ${kpi("Active weeks", data.activeWeeks, "Weeks with any activity")}${kpi("Avg / active week", data.avgOsPerActiveWeek.toFixed(1), `${O_COUNT_SYMBOL} · ${data.avgPlaysPerActiveWeek.toFixed(1)} ${PLAY_SYMBOL}`)}</div>
+    return section("a-year-in-motion", "A Year in Motion", "",
+      `<div class="unwind-kpi-grid unwind-kpi-grid-compact">${kpi("Busiest month", busiest ? escapeHtml(busiest.name) : "N/A", "", nextYearImage(stats), true)}
+      ${kpi("Active weeks", data.activeWeeks, "", nextYearImage(stats), true)}${kpi("Avg / active week", data.avgOsPerActiveWeek.toFixed(1), "", nextYearImage(stats), true)}</div>
       <div class="unwind-chart-wrapper"><canvas id="monthly-momentum-chart" aria-label="Monthly plays and Big Os"></canvas></div>`);
   }
 
@@ -891,102 +1018,153 @@
     const streak = stats.longestStreak;
     const dry = stats.longestDrySpell;
     if (!streak?.length && !dry?.length) return "";
-    const renderTimeline = (data, title, className) => {
-      if (!data?.length) return "";
-      const eventsByDay = new Map();
-      asArray(data.events).forEach((event) => {
-        const key = dateKey(event.event);
-        if (!eventsByDay.has(key)) eventsByDay.set(key, []);
-        eventsByDay.get(key).push(event);
-      });
-      const start = new Date(data.start);
-      const pips = [];
-      for (let index = 0; index < data.length; index++) {
-        const date = new Date(start.getTime() + index * MS_PER_DAY);
+    const year = Number(stats.year) || dateYear(streak?.start) || dateYear(dry?.start) || new Date().getFullYear();
+    const eventsByDay = new Map();
+    asArray(streak?.events).forEach((event) => {
+      const key = dateKey(event.event);
+      if (!key) return;
+      if (!eventsByDay.has(key)) eventsByDay.set(key, []);
+      eventsByDay.get(key).push(event);
+    });
+    const inRange = (data, key) => {
+      if (!data?.length || !data.start || !data.end) return false;
+      const start = dateKey(data.start);
+      const end = dateKey(data.end);
+      return start && end && key >= start && key <= end;
+    };
+    const formatDays = (data) => `${data.length} ${data.length === 1 ? "day" : "days"}`;
+    const weekdays = ["S", "M", "T", "W", "T", "F", "S"];
+    const months = Array.from({ length: 12 }, (_, month) => {
+      const days = Array.from({ length: new Date(year, month, 1).getDay() }, () => null);
+      const dayCount = new Date(year, month + 1, 0).getDate();
+      for (let day = 1; day <= dayCount; day++) days.push(day);
+      while (days.length < 42) days.push(null);
+      const cells = days.map((day) => {
+        if (!day) return `<span class="streak-calendar-day is-empty" aria-hidden="true"></span>`;
+        const date = new Date(year, month, day);
         const key = dateKey(date);
-        const events = eventsByDay.get(key) || [];
+        const isBest = inRange(streak, key);
+        const isDry = !isBest && inRange(dry, key);
+        if (!isBest && !isDry) return `<span class="streak-calendar-day"></span>`;
+        const events = isBest ? eventsByDay.get(key) || [] : [];
         const titles = events.map((event) => titleOf(event.item));
         const images = uniqueBy(events, (event) => event.item.id).map((event) => itemImage(event.item)).filter(Boolean).slice(0, 3);
-        const tooltip = `${formatShortDate(date)}${titles.length ? ` · ${titles.join(", ")}` : ""}`;
-        pips.push(`<span class="streak-pip ${className}" title="${escapeHtml(tooltip)}" tabindex="0">
-          ${images.length ? `<span class="streak-pip-preview">${images.map((image) => `<img src="${escapeHtml(image)}" alt="">`).join("")}</span>` : ""}</span>`);
-      }
-      return `<div class="streak-timeline-wrapper"><p class="streak-timeline-title">${escapeHtml(title)} · ${data.length} days</p>
-        <div class="streak-timeline-date-row"><span>${formatShortDate(data.start)}</span><span>${formatShortDate(data.end)}</span></div>
-        <div class="streak-pips">${pips.join("")}</div>${className === "streak-green" ? `<p class="unwind-footnote">Hover a pip to see the media behind that day.</p>` : ""}</div>`;
-    };
-    return section("anticipation-and-release", "Anticipation & Release", "A day-by-day view of your longest Big O streak and dry spell",
-      renderTimeline(streak, "Anticipation streak", "streak-green") + renderTimeline(dry, "Dry spell", "streak-red"));
+        const label = `${formatDate(date)} · ${isBest ? "Best streak" : "Dry spell"}${titles.length ? ` · ${titles.join(", ")}` : ""}`;
+        return `<span class="streak-calendar-day ${isBest ? "is-best" : "is-dry"}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" tabindex="0">
+          ${images.length ? `<span class="streak-calendar-preview">${images.map((image) => `<img src="${escapeHtml(image)}" alt="">`).join("")}</span>` : ""}</span>`;
+      }).join("");
+      return `<div class="streak-calendar-month"><h4>${MONTHS[month]}</h4>
+        <div class="streak-calendar-weekdays">${weekdays.map((day) => `<span>${day}</span>`).join("")}</div>
+        <div class="streak-calendar-days">${cells}</div></div>`;
+    }).join("");
+    const legend = [
+      streak?.length ? `<div class="streak-calendar-legend-item"><span class="streak-legend-dot streak-green"></span><span><strong>Best streak</strong> · ${formatDays(streak)} · ${formatShortDate(streak.start)} – ${formatShortDate(streak.end)}</span></div>` : "",
+      dry?.length ? `<div class="streak-calendar-legend-item"><span class="streak-legend-dot streak-red"></span><span><strong>Dry spell</strong> · ${formatDays(dry)} · ${formatShortDate(dry.start)} – ${formatShortDate(dry.end)}</span></div>` : "",
+    ].join("");
+    return section("anticipation-and-release", "Anticipation & Release", "",
+      `<div class="streak-calendar-legend">${legend}</div><div class="streak-calendar">${months}</div>`);
   }
 
   function renderLibraryAgeSplit(stats) {
     const data = stats.libraryAgeSplit;
     if (!data) return "";
-    return section("old-favourites-new-additions", "Old Favourites vs. New Additions", `${metricIcon(data.metricLabel)} split by when scenes were added to Stash`,
+    const renderItems = (items, label) => `<div class="unwind-media-grid unwind-library-age-grid">${items.map((item) =>
+      mediaCard(item, label, htmlContent(`${item.count} ${metricIcon(data.metricLabel)}`), "unwind-featured-card unwind-library-age-card")).join("")}</div>`;
+    return section("old-favourites-new-additions", "Old Favourites vs. New Additions", "",
       `<div class="unwind-split-wrapper"><div class="unwind-split-legend"><span><strong>${data.newPct}%</strong> New this year (${data.newCount})</span><span><strong>${data.backPct}%</strong> Back catalog (${data.backCount})</span></div>
       <div class="unwind-split-bar" role="img" aria-label="${data.newPct}% new this year, ${data.backPct}% back catalog"><div class="unwind-split-bar-new" style="width:${data.newPct}%"></div><div class="unwind-split-bar-back" style="width:${data.backPct}%"></div></div></div>
-      <div class="unwind-spotlight-grid"><div><h4 class="unwind-subheading">New additions</h4>${data.newItems.length ? mediaGrid(data.newItems, () => "New", (item) => htmlContent(`${item.count} ${metricIcon(data.metricLabel)}`)) : `<p class="unwind-empty">No new additions in this activity.</p>`}</div>
-      <div><h4 class="unwind-subheading">Old favourites</h4>${data.oldItems.length ? mediaGrid(data.oldItems, () => "Back catalog", (item) => htmlContent(`${item.count} ${metricIcon(data.metricLabel)}`)) : `<p class="unwind-empty">No back-catalog activity.</p>`}</div></div>`);
+      <div class="unwind-spotlight-grid"><div><h4 class="unwind-subheading">New additions</h4>${data.newItems.length ? renderItems(data.newItems, "New") : `<p class="unwind-empty">No new additions in this activity.</p>`}</div>
+      <div><h4 class="unwind-subheading">Old favourites</h4>${data.oldItems.length ? renderItems(data.oldItems, "Back catalog") : `<p class="unwind-empty">No back-catalog activity.</p>`}</div></div>`);
   }
 
   function renderReleaseEra(stats) {
     const data = stats.releaseEra;
     if (!data) return "";
-    return section("release-era", "Release Era Breakdown", `${metricIcon(data.metricLabel)} grouped by release year · median and span removed`,
+    const highlightImage = itemImage(data.topItems[0]) || nextYearImage(stats);
+    const renderItems = (items) => `<div class="unwind-media-grid unwind-release-media-grid">${items.map((item) =>
+      mediaCard(item, "", "", "unwind-featured-card unwind-release-media-card")).join("")}</div>`;
+    return section("release-era", "Release Era Breakdown", "",
       `<div class="unwind-chart-wrapper"><canvas id="release-era-chart" aria-label="Big Os by release year"></canvas></div>
-      <div class="unwind-release-highlight">${kpi("Most represented release year", data.topYear, `${data.topCount} ${metricIcon(data.metricLabel)} · ${data.topPct}% of dated activity`)}</div>
-      <h4 class="unwind-subheading">From ${data.topYear}</h4>${data.topItems.length ? mediaGrid(data.topItems, () => String(data.topYear), () => htmlContent(`${metricIcon(data.metricLabel)} from this release year`)) : `<p class="unwind-empty">No dated media for this year.</p>`}
+      <div class="unwind-release-highlight">${kpi("Most represented release year", data.topYear, "", highlightImage, true)}</div>
+      ${data.topItems.length ? renderItems(data.topItems) : `<p class="unwind-empty">No dated media for this year.</p>`}
       ${data.missingCount ? `<p class="unwind-footnote">Excludes ${data.missingCount} ${metricIcon(data.metricLabel)} without a valid release date.</p>` : ""}`);
   }
 
   function renderStashProfile(stats) {
     const profile = stats.stashProfile;
     if (!profile) return "";
-    const renderCandidate = (candidate, index) => `<div class="unwind-profile-candidate ${index === 0 ? "is-winner" : ""}">
-      <div class="unwind-profile-rank">${index === 0 ? "Best fit" : `Runner-up #${index + 1}`}</div><h4>${escapeHtml(candidate.name)}</h4>
-      <p>${escapeHtml(candidate.reason)}</p><div class="unwind-profile-stats">${candidate.stats.map((stat) => `<span>${renderContent(stat)}</span>`).join("")}</div></div>`;
-    return section("stash-profile", "Stash Profile", "Your strongest pattern, plus the two titles that would have won instead",
+    const renderCandidate = (candidate, index) => {
+      const image = nextYearImage(stats);
+      return `<div class="unwind-profile-candidate unwind-hover-lift ${index === 0 ? "is-winner" : ""} ${image ? "" : "no-image"}" style="${imageStyle(image)}">
+        <div class="unwind-profile-candidate-overlay">
+          <div class="unwind-profile-rank">#${index + 1}</div><h4 title="${escapeHtml(candidate.name)}">${escapeHtml(candidate.name)}</h4>
+          <div class="unwind-profile-stats">${candidate.stats.map((stat) => `<span>${renderContent(stat)}</span>`).join("")}</div>
+        </div></div>`;
+    };
+    return section("stash-profile", "Stash Profile", "",
       `<div class="unwind-profile-grid">${[profile, ...profile.alternatives].map(renderCandidate).join("")}</div>`);
   }
 
   function renderTagStats(stats) {
     if (!stats.topTags?.length) return "";
-    const topThree = stats.top3Tags.map((tag) => entityCard(tag, "tags", tag.isNew ? `New in ${stats.year}` : "Distinctive tag",
-      htmlContent(`${tag.rawOCount} ${O_COUNT_SYMBOL} · ${tag.contributingItems} items${tag.isNew ? " · only this year" : ""}`), "unwind-tag-card")).join("");
-    const rows = stats.topTags.map((tag) => `<tr><td><strong>${escapeHtml(tag.name)}</strong>${tag.isNew ? ` <span class="unwind-new-badge">New</span>` : ""}</td>
-      <td>${tag.rawOCount}</td><td>${tag.contributingItems}</td><td>${pct(tag.outsidePrevalence)}</td><td>${tag.weightedScore.toFixed(1)}</td></tr>`).join("");
-    return section("tag-trends", "Tag Trends", "Distinctive tags, weighted by how uncommon they are outside this year’s contributing media",
-      `<div class="unwind-tag-highlights">${topThree}</div><div class="unwind-chart-wrapper"><canvas id="tag-trends-chart" aria-label="Monthly distinctive tag trends"></canvas></div>
-      <div class="unwind-table-wrapper"><table class="unwind-table"><thead><tr><th>Tag</th><th>${O_COUNT_SYMBOL}</th><th>Items</th><th>Outside prevalence</th><th>Weighted score</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="unwind-footnote">${escapeHtml(stats.tagNote)} Association, not causation. “New” means no previous-year or outside-library use.</p>`);
+    const topThree = stats.top3Tags.map((tag, index) => {
+      const image = nextYearImage(stats, tag.image_path || tag.image || null);
+      return `<a href="${entityUrl("tags", tag.id)}" class="unwind-clickable unwind-tag-card unwind-hover-lift ${image ? "" : "no-image"}" style="${imageStyle(image)}">
+        <span class="unwind-tag-rank">#${index + 1}</span><span class="unwind-tag-card-overlay">
+        ${image ? "" : `<span class="unwind-image-fallback" aria-hidden="true">✦</span>`}
+        <strong title="${escapeHtml(tag.name)}">${escapeHtml(tag.name)}</strong>${tag.isNew ? " <span class=\"unwind-new-badge\">New</span>" : ""}
+        <span class="unwind-tag-card-stats">${renderContent(htmlContent(`${tag.rawOCount} ${O_COUNT_SYMBOL} · ${tag.contributingItems} items${tag.isNew ? " · only this year" : ""}`))}</span>
+        <span class="unwind-tag-card-score">Weighted score: ${tag.weightedScore.toFixed(1)}</span></span></a>`;
+    }).join("");
+    return section("tag-trends", "Tag Trends", "",
+      `<div class="unwind-tag-highlights">${topThree}</div><div class="unwind-chart-wrapper"><canvas id="tag-trends-chart" aria-label="Monthly tag trends"></canvas></div>`);
   }
 
   function renderTopPerformers(stats) {
     if (!stats.topPerformers?.length) return "";
-    return section("top-performers", "Top Performers", `Ranked by ${metricIcon(stats.activityMetric)} this year`,
-      `<div class="unwind-entity-grid">${stats.topPerformers.map((performer, index) =>
-        entityCard(performer, "performers", `#${index + 1} · ${performer.itemCount} ${performer.itemCount === 1 ? "scene" : "scenes"}`, htmlContent(`${performer.count} ${metricIcon(stats.activityMetric)}`))).join("")}</div>`);
+    const cards = stats.topPerformers.map((performer, index) => {
+      const image = nextYearImage(stats, performer.image_path || performer.image || null);
+      const scenes = `${performer.itemCount} ${performer.itemCount === 1 ? "scene" : "scenes"}`;
+      return `<a href="${entityUrl("performers", performer.id)}" class="unwind-clickable unwind-media-card unwind-hover-lift unwind-top-media-card unwind-top-performer-card unwind-featured-card">
+        <div class="unwind-media-visual ${image ? "" : "no-image"}" style="${imageStyle(image)}">
+        ${image ? "" : `<span class="unwind-image-fallback" aria-hidden="true">✦</span>`}<span class="unwind-media-label">#${index + 1}</span></div>
+        <div class="unwind-media-card-body"><strong title="${escapeHtml(performer.name)}">${escapeHtml(performer.name)}</strong>
+        <span>${renderContent(htmlContent(`${performer.count} ${metricIcon(stats.activityMetric)} · ${scenes}`))}</span></div></a>`;
+    }).join("");
+    return section("top-performers", "Top Performers", "",
+      `<div class="unwind-media-grid unwind-top-media-grid unwind-top-performer-grid">${cards}</div>`);
   }
 
   function renderTopMedia(stats) {
     if (!stats.topMedia?.length) return "";
-    return section("top-media", "Top Media", `Your most replayed scenes by ${metricIcon(stats.activityMetric)}`,
-      `<div class="unwind-media-grid">${stats.topMedia.map((media, index) => mediaCard(media, `#${index + 1}`,
-        htmlContent(`${media.count} ${metricIcon(stats.activityMetric)}${media.play_count ? ` · ${media.play_count} ${PLAY_SYMBOL}` : ""}`))).join("")}</div>`);
+    return section("top-media", "Top Media", "",
+      `<div class="unwind-media-grid unwind-top-media-grid">${stats.topMedia.map((media, index) => mediaCard(media, `#${index + 1}`,
+        htmlContent(`${media.count} ${metricIcon(stats.activityMetric)}${media.play_count ? ` · ${media.play_count} ${PLAY_SYMBOL}` : ""}`), "unwind-top-media-card unwind-featured-card")).join("")}</div>`);
   }
 
   function renderSleeperHits(stats) {
     if (!stats.sleeperHits?.length) return "";
-    return section("sleeper-hits", "Sleeper Hits", `Scenes that waited at least a year in your library before their first-ever ${O_COUNT_SYMBOL}`,
-      `<div class="unwind-media-grid">${stats.sleeperHits.map((scene) =>
-        mediaCard(scene, `${scene.ageDays} days waiting`, htmlContent(`First ${O_COUNT_SYMBOL} ${formatDate(scene.firstOAt)}`))).join("")}</div>`);
+    return section("sleeper-hits", "Sleeper Hits", "",
+      `<div class="unwind-media-grid unwind-top-media-grid unwind-sleeper-hits-grid">${stats.sleeperHits.map((scene, index) =>
+        mediaCard(scene, `#${index + 1}`, htmlContent(`${scene.ageDays} days waiting · First ${O_COUNT_SYMBOL} ${formatDate(scene.firstOAt)}`), "unwind-top-media-card unwind-sleeper-hit-card unwind-featured-card")).join("")}</div>`);
   }
 
   function renderDeepCuts(stats) {
     if (!stats.deepCuts?.length) return "";
-    return section("deep-cuts", "Deep Cuts", `Highest-${O_COUNT_SYMBOL} scenes from the least-represented tags and performers in your library`,
-      `<div class="unwind-deep-cut-grid">${stats.deepCuts.map((cut) => `<div class="unwind-deep-cut">${mediaCard(cut.bestItem,
-        `${cut.kind} · ${cut.libraryCount} in library`, htmlContent(`${cut.bestItemCount} ${O_COUNT_SYMBOL} on this scene · ${escapeHtml(cut.name)}`))}<p class="unwind-deep-cut-name">${escapeHtml(cut.name)}</p></div>`).join("")}</div>`);
+    const cards = stats.deepCuts.map((cut, index) => {
+      const item = cut.bestItem;
+      const image = itemImage(item);
+      const preview = itemPreview(item);
+      const type = cut.kind === "tag" ? "tags" : "performers";
+      const kind = cut.kind === "tag" ? "Tag" : "Performer";
+      return `<a href="${entityUrl(type, cut.id)}" class="unwind-clickable unwind-media-card unwind-hover-lift unwind-featured-card unwind-deep-cut-card">
+        <div class="unwind-media-visual unwind-preview ${image ? "" : "no-image"}" ${preview ? `data-preview="${escapeHtml(preview)}" data-kind="${itemType(item)}"` : ""} style="${imageStyle(image)}">
+        ${image ? "" : `<span class="unwind-image-fallback" aria-hidden="true">✦</span>`}<span class="unwind-media-label">#${index + 1} · ${kind}</span></div>
+        <div class="unwind-media-card-body"><strong title="${escapeHtml(cut.name)}">${escapeHtml(cut.name)}</strong>
+        <span>${renderContent(htmlContent(`${cut.bestItemCount} ${O_COUNT_SYMBOL} on “${escapeHtml(titleOf(item))}” · ${cut.libraryCount} in library`))}</span></div></a>`;
+    }).join("");
+    return section("deep-cuts", "Deep Cuts", "Big Os from your least-represented tags and performers",
+      `<div class="unwind-media-grid unwind-deep-cut-grid">${cards}</div>`);
   }
 
   function renderGuiltyPleasures(stats) {
@@ -996,38 +1174,47 @@
         mediaCard(scene, htmlContent(`${scene.count} ${O_COUNT_SYMBOL}`), `Rating ${scene.rating100}/100`)).join("")}</div>`);
   }
 
-  function renderSessionStarters(stats) {
-    if (!stats.sessionStarters?.length && !stats.sessionEnders?.length) return "";
-    return section("session-starters", "Came for This, Stayed for That", "Performers at the first and last scene of multi-scene sessions (two-hour gap)",
-      `<div class="unwind-session-grid"><div><h4 class="unwind-subheading">Came for</h4><div class="unwind-entity-grid">${stats.sessionStarters.map((performer) =>
-        entityCard(performer, "performers", "Session starter", `${performer.count} sessions`)).join("") || `<p class="unwind-empty">Not enough multi-scene sessions.</p>`}</div></div>
-      <div><h4 class="unwind-subheading">Stayed for</h4><div class="unwind-entity-grid">${stats.sessionEnders.map((performer) =>
-        entityCard(performer, "performers", "Session ender", `${performer.count} sessions`)).join("") || `<p class="unwind-empty">Not enough multi-scene sessions.</p>`}</div></div></div>`);
-  }
-
   function renderStudios(stats) {
     if (!stats.topStudios?.length) return "";
-    return section("favourite-studios", "Favourite Studios", `Studios ranked by ${O_COUNT_SYMBOL} on the content they produced this year`,
-      `<div class="unwind-entity-grid">${stats.topStudios.map((studio, index) =>
-        entityCard(studio, "studios", `#${index + 1} · ${studio.sceneCount} scenes`, htmlContent(`${studio.count} ${O_COUNT_SYMBOL}`))).join("")}</div>`);
+    const cards = stats.topStudios.map((studio, index) => {
+      const logoUrl = studio.image_path || studio.image || null;
+      const logo = logoUrl && !/[?&]default=true(?:&|$)/i.test(logoUrl) ? logoUrl : null;
+      const media = studio.media;
+      const background = itemImage(media) || logo;
+      const preview = itemPreview(media);
+      const scenes = `${studio.sceneCount} ${studio.sceneCount === 1 ? "scene" : "scenes"}`;
+      return `<a href="${entityUrl("studios", studio.id)}" class="unwind-clickable unwind-media-card unwind-hover-lift unwind-top-media-card unwind-featured-card unwind-studio-card">
+        <div class="unwind-media-visual unwind-preview ${background ? "" : "no-image"}" ${preview ? `data-preview="${escapeHtml(preview)}" data-kind="${itemType(media)}"` : ""} style="${imageStyle(background)}">
+        ${background ? "" : `<span class="unwind-image-fallback" aria-hidden="true">✦</span>`}<span class="unwind-media-label">#${index + 1}</span>
+        ${logo ? `<img class="unwind-studio-logo" src="${escapeHtml(logo)}" alt="" loading="lazy">` : ""}</div>
+        <div class="unwind-media-card-body"><strong title="${escapeHtml(studio.name)}">${escapeHtml(studio.name)}</strong>
+        <span>${renderContent(htmlContent(`${studio.count} ${O_COUNT_SYMBOL} · ${scenes}`))}</span></div></a>`;
+    }).join("");
+    return section("favourite-studios", "Favourite Studios", "",
+      `<div class="unwind-media-grid unwind-top-media-grid unwind-studios-grid">${cards}</div>`);
   }
 
   function renderTimeline(stats) {
     if (!stats.totalOCounts) return "";
+    const dateLabels = new Map();
+    const dateLabel = (event) => {
+      const key = event.key || dateKey(event.event);
+      if (!dateLabels.has(key)) dateLabels.set(key, formatShortDate(event.event));
+      return dateLabels.get(key);
+    };
     const renderTimelineScreenshotGrid = (events) => {
-      const validEvents = events.filter((event) => itemImage(event.item)).sort(
-        (a, b) => new Date(a.event) - new Date(b.event),
-      );
-      if (!validEvents.length) return "";
-      return `<div class="unwind-media-grid">${validEvents.map((event) => {
+      const cards = [];
+      events.forEach((event) => {
         const item = event.item;
+        const image = itemImage(item);
+        if (!image) return;
         const preview = itemPreview(item);
-        return `<a href="${itemUrl(item)}" class="unwind-clickable unwind-media-tile unwind-hover-lift">
-          <div class="timeline-screenshot-item unwind-preview" ${preview ? `data-preview="${escapeHtml(preview)}" data-kind="${itemType(item)}"` : ""} style="${imageStyle(itemImage(item))}">
-            <div class="timeline-item-overlay unwind-text-shadow"><span class="timeline-item-date">${formatShortDate(event.event)}</span></div>
-          </div>
-        </a>`;
-      }).join("")}</div>`;
+        cards.push(`<a href="${itemUrl(item)}" class="unwind-clickable unwind-media-tile unwind-hover-lift timeline-screenshot-item unwind-preview" ${preview ? `data-preview="${escapeHtml(preview)}" data-kind="${itemType(item)}"` : ""}>
+          <img class="timeline-screenshot-image" src="${escapeHtml(image)}" loading="lazy" decoding="async" alt="">
+          <span class="timeline-item-overlay unwind-text-shadow">${dateLabel(event)}</span>
+        </a>`);
+      });
+      return cards.length ? `<div class="unwind-media-grid">${cards.join("")}</div>` : "";
     };
     const months = stats.timeline.map((events, index) => {
       if (!events.length) return "";
@@ -1040,11 +1227,11 @@
         </div>
       </li>`;
     }).join("");
-    return section("monthly-journey", "A Journey Through the Months", "All Big O moments", `<ul class="timeline">${months}</ul>`);
+    return section("monthly-journey", "A Journey Through the Months", "", `<ul class="timeline">${months}</ul>`);
   }
 
   // =================
-  // Charts, previews, and sharing
+  // Charts and previews
   // =================
 
   function chartDefaults() {
@@ -1110,153 +1297,204 @@
     });
   }
 
-  function wrapCanvasText(context, text, x, y, maxWidth, lineHeight, maxLines = 3) {
-    const words = String(text || "").split(/\s+/);
-    let line = "";
-    let lines = 0;
-    for (let index = 0; index < words.length; index++) {
-      const test = line ? `${line} ${words[index]}` : words[index];
-      if (context.measureText(test).width > maxWidth && line) {
-        context.fillText(line, x, y + lines * lineHeight);
-        lines++;
-        line = words[index];
-        if (lines >= maxLines - 1) break;
-      } else line = test;
-    }
-    if (lines < maxLines && line) context.fillText(line, x, y + lines * lineHeight);
-    return y + Math.min(lines + 1, maxLines) * lineHeight;
+  // =================
+  // Data loading
+  // =================
+
+  function validateLibraryResponse(data) {
+    if (!data?.findScenes || !data?.findImages) throw new Error("Stash returned an unexpected library response");
+    return data;
   }
 
-  function loadShareImage(url) {
-    return new Promise((resolve) => {
-      if (!url) return resolve(null);
-      const image = new Image();
-      image.crossOrigin = "anonymous";
-      image.onload = () => resolve(image);
-      image.onerror = () => resolve(null);
-      image.src = url;
-    });
+  function invalidateLibraryCache() {
+    librarySummaryPromise = null;
+    libraryDetailsPromise = null;
+    libraryPromise = null;
+    statsCache.clear();
+    itemIndexCache = new WeakMap();
+    // Prevent an older page's in-flight request from populating the new cache.
+    statsRequestId++;
   }
 
-  async function drawShareCard(stats, withImages = true) {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1200; canvas.height = 1600;
-    const context = canvas.getContext("2d");
-    const gradient = context.createLinearGradient(0, 0, 1200, 1600);
-    gradient.addColorStop(0, "#17232d"); gradient.addColorStop(1, "#302441");
-    context.fillStyle = gradient; context.fillRect(0, 0, canvas.width, canvas.height);
-    context.fillStyle = "#f5f8fa"; context.font = "bold 76px sans-serif";
-    context.fillText(`Unwind: ${stats.year} in Review`, 70, 125);
-    context.fillStyle = "#48aff0"; context.font = "bold 42px sans-serif";
-    context.fillText(stats.stashProfile?.name || "Your year in Stash", 70, 205);
-    context.fillStyle = "#f5f8fa"; context.font = "32px sans-serif";
-    context.fillText(`${stats.totalOCounts} Big Os  ·  ${stats.newScenes} new scenes  ·  ${stats.newImages} new images`, 70, 270);
-    if (withImages) {
-      const images = await Promise.all(stats.topMedia.slice(0, 3).map((media) => loadShareImage(itemImage(media))));
-      images.forEach((image, index) => {
-        if (!image) return;
-        const x = 70 + index * 360; const y = 330; const width = 330; const height = 210;
-        const scale = Math.max(width / image.width, height / image.height);
-        const sourceWidth = width / scale; const sourceHeight = height / scale;
-        context.drawImage(image, (image.width - sourceWidth) / 2, (image.height - sourceHeight) / 2,
-          sourceWidth, sourceHeight, x, y, width, height);
+  async function loadLibrarySummary() {
+    if (!librarySummaryPromise) {
+      const request = window.csLib.callGQL({ query: UNWIND_SUMMARY_QUERY }).then(validateLibraryResponse);
+      librarySummaryPromise = request;
+      request.catch(() => {
+        if (librarySummaryPromise === request) librarySummaryPromise = null;
       });
     }
-    let y = withImages ? 610 : 350;
-    context.fillStyle = "#f5c451"; context.font = "bold 36px sans-serif"; context.fillText("Top media", 70, y);
-    y += 55; context.fillStyle = "#f5f8fa"; context.font = "28px sans-serif";
-    stats.topMedia.slice(0, 5).forEach((media) => {
-      y = wrapCanvasText(context, `${titleOf(media)} — ${media.count} ${stats.activityMetric.toLowerCase()}`, 70, y, 1060, 38, 2) + 12;
-    });
-    y += 25; context.fillStyle = "#3dcc91"; context.font = "bold 36px sans-serif"; context.fillText("Distinctive tags", 70, y);
-    y += 55; context.fillStyle = "#f5f8fa"; context.font = "28px sans-serif";
-    stats.topTags.slice(0, 5).forEach((tag) => {
-      y = wrapCanvasText(context, `${tag.name} — ${tag.rawOCount} Big Os · weighted ${tag.weightedScore.toFixed(1)}`, 70, y, 1060, 38, 2) + 12;
-    });
-    context.fillStyle = "#a7b6c2"; context.font = "22px sans-serif"; context.fillText("Generated with Unwind for Stash", 70, 1530);
-    return canvas;
+    return librarySummaryPromise;
   }
 
-  async function shareRecap() {
-    if (!currentStats) return;
-    const button = document.getElementById("unwind-share-button");
-    if (button) { button.disabled = true; button.textContent = "Rendering…"; }
-    try {
-      let canvas;
-      try {
-        canvas = await drawShareCard(currentStats, true);
-        canvas.toDataURL("image/png"); // Detect cross-origin canvas tainting.
-      } catch (error) { canvas = await drawShareCard(currentStats, false); }
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-      if (!blob) throw new Error("Could not render PNG");
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url; link.download = `unwind-${currentStats.year}.png`;
-      document.body.appendChild(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-      console.error("Unable to share Unwind recap", error);
-      window.alert("Sorry, the PNG could not be rendered. Please try again.");
-    } finally {
-      if (button) { button.disabled = false; button.textContent = "Share PNG"; }
+  async function loadLibraryDetails() {
+    if (!libraryDetailsPromise) {
+      const request = window.csLib.callGQL({ query: UNWIND_DETAILS_QUERY }).then(validateLibraryResponse);
+      libraryDetailsPromise = request;
+      request.catch(() => {
+        if (libraryDetailsPromise === request) libraryDetailsPromise = null;
+      });
     }
+    return libraryDetailsPromise;
   }
 
-  // =================
-  // Settings and data loading
-  // =================
-
-  async function loadSettings() {
-    let stored = {};
-    try {
-      if (window.csLib?.getConfiguration) stored = (await window.csLib.getConfiguration(PLUGIN_ID, {})) || {};
-    } catch (error) { console.warn("Could not load Unwind settings; using local settings", error); }
-    if (!Object.keys(stored).length) {
-      try { stored = JSON.parse(window.localStorage.getItem("unwind-settings") || "{}"); }
-      catch (_) { stored = {}; }
-    }
-    settings = { ignoredTags: normalizedList(stored.ignoredTags),
-      ignoredPerformers: normalizedList(stored.ignoredPerformers), ignoredGenders: normalizedList(stored.ignoredGenders) };
-  }
-
-  async function saveSettings(form) {
-    const next = { ignoredTags: normalizedList(form.querySelector("#unwind-ignore-tags").value),
-      ignoredPerformers: normalizedList(form.querySelector("#unwind-ignore-performers").value),
-      ignoredGenders: normalizedList(form.querySelector("#unwind-ignore-genders").value) };
-    try {
-      if (window.csLib?.setConfiguration) await window.csLib.setConfiguration(PLUGIN_ID, next);
-      else window.localStorage.setItem("unwind-settings", JSON.stringify(next));
-    } catch (error) {
-      console.warn("Could not save server settings; using local settings", error);
-      window.localStorage.setItem("unwind-settings", JSON.stringify(next));
-    }
-    settings = next;
+  function mergeLibraryDetails(summary, details) {
+    const mergeItems = (summaryItems, detailItems) => {
+      const detailsById = new Map((detailItems || []).map((item) => [String(item.id), item]));
+      return (summaryItems || []).map((item) => {
+        const detail = detailsById.get(String(item.id));
+        if (!detail) return item;
+        // Preserve object identity so indexes built from the summary remain valid.
+        Object.assign(item, {
+          performers: detail.performers || [], tags: detail.tags || [], studio: detail.studio || null,
+        });
+        return item;
+      });
+    };
+    return {
+      findScenes: { ...summary.findScenes,
+        scenes: mergeItems(summary.findScenes.scenes, details.findScenes.scenes) },
+      findImages: { ...summary.findImages,
+        images: mergeItems(summary.findImages.images, details.findImages.images) },
+    };
   }
 
   async function loadLibrary() {
     if (!libraryPromise) {
-      libraryPromise = window.csLib.callGQL({ query: UNWIND_ITEMS_QUERY }).then((data) => {
-        if (!data?.findScenes || !data?.findImages) throw new Error("Stash returned an unexpected library response");
-        return data;
+      const request = loadLibrarySummary().then((summary) =>
+        loadLibraryDetails().then((details) => mergeLibraryDetails(summary, details)));
+      libraryPromise = request;
+      request.catch(() => {
+        if (libraryPromise === request) libraryPromise = null;
       });
-      libraryPromise.catch(() => { libraryPromise = null; });
     }
     return libraryPromise;
   }
 
   async function getAvailableYears() {
-    const data = await loadLibrary();
+    const data = await loadLibrarySummary();
     const years = new Set();
     (data.findScenes.scenes || []).forEach((scene) => {
-      asArray(scene.o_history).forEach((value) => years.add(dateYear(value)));
-      asArray(scene.play_history).forEach((value) => years.add(dateYear(value)));
+      getItemIndex(scene).years.forEach((year) => years.add(year));
     });
     const current = new Date().getFullYear();
-    return Array.from(years).filter((year) => year !== null && year <= current).sort((a, b) => b - a);
+    return Array.from(years).filter((year) => year <= current).sort((a, b) => b - a);
+  }
+
+  function calculateLightweightInterests(stats) {
+    const scenes = asArray(stats.scenes);
+    const oEvents = asArray(stats.oEvents);
+    const playEvents = asArray(stats.playEvents);
+    const year = Number(stats.year);
+    const useOCounts = oEvents.length > 0;
+    const activeWeeks = new Set();
+    const activeODays = new Set();
+    const media = new Map();
+    const performers = new Map();
+    const tags = new Map();
+    const studios = new Set();
+    const releaseYears = new Map();
+    let currentAge = 0;
+    let olderAge = 0;
+    const addCount = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+    const topFiveTotal = (map, getter = (value) => value) => {
+      const top = [];
+      map.forEach((value) => {
+        const count = getter(value);
+        if (top.length < 5) {
+          top.push(count);
+          top.sort((a, b) => b - a);
+        } else if (count > top[4]) {
+          top[4] = count;
+          top.sort((a, b) => b - a);
+        }
+      });
+      return sum(top);
+    };
+    const recordActive = (event) => {
+      if (event.type === "o" && event.key) activeODays.add(event.key);
+      if (Number.isInteger(event.week)) {
+        activeWeeks.add(event.week);
+        return;
+      }
+      const date = new Date(eventTimestamp(event));
+      if (!Number.isFinite(date.getTime())) return;
+      const start = new Date(date.getFullYear(), 0, 1);
+      const day = Math.floor((date - start) / MS_PER_DAY);
+      activeWeeks.add(Math.floor(Math.max(0, day) / 7));
+    };
+    oEvents.forEach(recordActive);
+    playEvents.forEach(recordActive);
+
+    const entityEvents = useOCounts ? oEvents : playEvents;
+    entityEvents.forEach((event) => {
+      const item = event.item;
+      const key = `${itemType(item)}-${item.id}`;
+      const entry = media.get(key);
+      if (entry) entry.count++;
+      else media.set(key, { item, count: 1 });
+      asArray(item.performers).forEach((performer) => addCount(performers, performer.id));
+      const index = getItemIndex(item);
+      if (index.createdYear === year) currentAge++;
+      else if (index.createdYear !== null) olderAge++;
+      if (index.releaseYear) addCount(releaseYears, index.releaseYear);
+    });
+    if (useOCounts) {
+      oEvents.forEach((event) => {
+        asArray(event.item.tags).forEach((tag) => addCount(tags, tag.id));
+        if (event.item.studio) studios.add(event.item.studio.id);
+      });
+    }
+
+    let previousActivity = false;
+    let sleeperCount = 0;
+    scenes.forEach((scene) => {
+      const index = getItemIndex(scene);
+      const previous = index.byYear.get(year - 1);
+      if (previous && (previous.o.length || previous.play.length)) previousActivity = true;
+      if (index.firstO && index.firstO.year === year && Number.isFinite(index.createdAt) &&
+        index.firstO.timestamp - index.createdAt >= 365 * MS_PER_DAY) sleeperCount++;
+    });
+    let guiltyCount = 0;
+    if (useOCounts) {
+      media.forEach((entry) => {
+        const rating = entry.item.rating100;
+        if (entry.count >= 2 && Number.isFinite(rating) && rating > 0 && rating <= 40) guiltyCount++;
+      });
+    }
+    const additions = (stats.newScenesItems?.length || 0) + (stats.newImagesItems?.length || 0);
+    let largestReleaseYear = 0;
+    releaseYears.forEach((count) => { if (count > largestReleaseYear) largestReleaseYear = count; });
+    return {
+      profile: (entityEvents.length || additions) ? 1 : 0,
+      comparison: (entityEvents.length || previousActivity) ? 1 : 0,
+      motion: activeWeeks.size,
+      // These are inexpensive ranking signals, not replacements for card stats.
+      tags: useOCounts ? topFiveTotal(tags) : 0,
+      media: topFiveTotal(media, (entry) => entry.count),
+      performers: topFiveTotal(performers),
+      streaks: activeODays.size * 3,
+      libraryAge: Math.min(currentAge, olderAge) * 4,
+      releaseEra: largestReleaseYear,
+      sleeperHits: Math.min(sleeperCount, 5) * 20,
+      deepCuts: useOCounts ? (Math.min(tags.size, 1) + Math.min(performers.size, 1)) * 15 : 0,
+      guiltyPleasures: Math.min(guiltyCount, 5) * 18,
+      studios: Math.min(studios.size, 5) * 12,
+      timeline: oEvents.length,
+    };
   }
 
   function sectionInterest(id, stats) {
+    if (stats.lightweightInterests && Object.prototype.hasOwnProperty.call(stats.lightweightInterests, id)) {
+      return stats.lightweightInterests[id] || 0;
+    }
     switch (id) {
+      case "profile": return stats.stashProfile ? 1 : 0;
+      case "comparison": return stats.yearOverYear ? 1 : 0;
+      case "motion": return stats.monthlyMomentum?.activeWeeks || 0;
+      case "tags": return sum(asArray(stats.topTags).map((tag) => tag.rawOCount || 0));
+      case "media": return sum(asArray(stats.topMedia).map((media) => media.count || 0));
+      case "performers": return sum(asArray(stats.topPerformers).map((performer) => performer.count || 0));
       case "streaks": return (stats.longestStreak?.length || 0) * 3 + (stats.longestDrySpell?.length || 0);
       case "libraryAge": return Math.min(stats.libraryAgeSplit?.newCount || 0, stats.libraryAgeSplit?.backCount || 0) * 4;
       case "releaseEra": return stats.releaseEra?.topCount || 0;
@@ -1269,15 +1507,34 @@
     }
   }
 
-  function renderSelectedSections(stats) {
+  function renderLoadingSpinner() {
+    return `<div class="unwind-loading-spinner" role="status" aria-live="polite">
+      <span class="unwind-spinner" aria-hidden="true"></span><span>Loading full recap…</span>
+    </div>`;
+  }
+
+  function afterNextPaint() {
+    return new Promise((resolve) => {
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(() => window.requestAnimationFrame(resolve));
+      } else {
+        setTimeout(resolve, 0);
+      }
+    });
+  }
+
+  function renderSelectedSections(stats, ensureSection = null) {
+    const ensure = ensureSection || stats.ensureSection;
+    stats.yearImageCursor = 0;
+    stats.usedYearImages = new Set();
     const renderers = [
-      { id: "research", always: true, render: () => renderGeneralStats(stats) },
-      { id: "profile", always: true, render: () => renderStashProfile(stats) },
-      { id: "comparison", always: true, render: () => renderYearOverYear(stats) },
-      { id: "motion", always: true, render: () => renderMonthlyMomentum(stats) },
-      { id: "tags", always: true, render: () => renderTagStats(stats) },
-      { id: "media", always: true, render: () => renderTopMedia(stats) },
-      { id: "performers", always: true, render: () => renderTopPerformers(stats) },
+      { id: "research", pinned: "first", render: () => renderGeneralStats(stats) },
+      { id: "profile", render: () => renderStashProfile(stats) },
+      { id: "comparison", render: () => renderYearOverYear(stats) },
+      { id: "motion", render: () => renderMonthlyMomentum(stats) },
+      { id: "tags", render: () => renderTagStats(stats) },
+      { id: "media", render: () => renderTopMedia(stats) },
+      { id: "performers", render: () => renderTopPerformers(stats) },
       { id: "streaks", render: () => renderStreaks(stats) },
       { id: "libraryAge", render: () => renderLibraryAgeSplit(stats) },
       { id: "releaseEra", render: () => renderReleaseEra(stats) },
@@ -1285,50 +1542,79 @@
       { id: "deepCuts", render: () => renderDeepCuts(stats) },
       { id: "guiltyPleasures", render: () => renderGuiltyPleasures(stats) },
       { id: "studios", render: () => renderStudios(stats) },
-      { id: "timeline", render: () => renderTimeline(stats) },
+      { id: "timeline", pinned: "last", render: () => renderTimeline(stats) },
     ];
-    const always = renderers.filter((entry) => entry.always).map((entry) => ({ ...entry, html: entry.render() })).filter((entry) => entry.html);
-    const optional = renderers.filter((entry) => !entry.always)
-      .map((entry) => ({ ...entry, html: entry.render(), interest: sectionInterest(entry.id, stats) }))
-      .filter((entry) => entry.html).sort((a, b) => b.interest - a.interest);
-    return [...always, ...optional].slice(0, MAX_SECTIONS).map((entry) => entry.html).join("");
+    const renderEntry = (entry) => {
+      if (ensure) ensure(entry.id);
+      return { ...entry, html: entry.render() };
+    };
+    if (DEBUG) {
+      const sections = [
+        ...renderers.filter((entry) => entry.pinned !== "last").map(renderEntry),
+        ...renderers.filter((entry) => entry.pinned === "last").map(renderEntry),
+      ];
+      return sections.filter((entry) => entry.html).map((entry) => entry.html).join("");
+    }
+    const first = renderers.find((entry) => entry.pinned === "first");
+    const last = renderers.find((entry) => entry.pinned === "last");
+    const firstRendered = first ? renderEntry(first) : null;
+    const lastRendered = last ? renderEntry(last) : null;
+    const middle = renderers.filter((entry) => !entry.pinned)
+      .map((entry, order) => ({ ...entry, order, interest: sectionInterest(entry.id, stats) }))
+      .sort((a, b) => b.interest - a.interest || a.order - b.order);
+    const middleLimit = Math.max(0, MAX_SECTIONS - (firstRendered?.html ? 1 : 0) - (lastRendered?.html ? 1 : 0));
+    const selectedMiddle = [];
+    for (const entry of middle) {
+      const rendered = renderEntry(entry);
+      if (rendered.html) selectedMiddle.push(rendered);
+      if (selectedMiddle.length >= middleLimit) break;
+    }
+    return [firstRendered, ...selectedMiddle, lastRendered]
+      .filter((entry) => entry?.html).map((entry) => entry.html).join("");
   }
 
   async function generateStatsForYear(year) {
     const contentDiv = document.getElementById("unwind-stats-content");
     const safeYear = Number.parseInt(year, 10);
     if (!contentDiv || Number.isNaN(safeYear)) return;
-    currentYear = safeYear;
-    currentStats = null;
+    const requestId = ++statsRequestId;
     const yearSelector = document.getElementById("unwind-year-selector");
     if (yearSelector) yearSelector.value = String(safeYear);
     contentDiv.replaceChildren();
     const loading = document.createElement("p"); loading.textContent = `Loading statistics for ${safeYear}…`; contentDiv.appendChild(loading);
+    const cachedStats = getCachedStats(safeYear);
+    if (cachedStats) {
+      contentDiv.innerHTML = renderSelectedSections(cachedStats);
+      setupPreviews(contentDiv); drawCharts(cachedStats);
+      return;
+    }
     try {
-      const data = await loadLibrary();
-      currentStats = buildStats(data, safeYear);
-      contentDiv.innerHTML = renderSelectedSections(currentStats);
-      setupPreviews(contentDiv); drawCharts(currentStats);
+      // Keep the loading state minimal: no partial recap is rendered ahead of
+      // the detailed query. The spinner is replaced by the complete selection.
+      contentDiv.innerHTML = renderLoadingSpinner();
+      const detailedLibrary = loadLibrary();
+      await afterNextPaint();
+      const data = await detailedLibrary;
+      if (requestId !== statsRequestId) return;
+      const builder = createStatsBuilder(data, safeYear, true);
+      if (DEBUG) builder.ensureAll();
+      const stats = builder.stats;
+      contentDiv.innerHTML = renderSelectedSections(stats, builder.ensureSection);
+      cacheStats(safeYear, stats);
+      setupPreviews(contentDiv); drawCharts(stats);
     } catch (error) {
+      if (requestId !== statsRequestId) return;
       console.error(error);
       contentDiv.innerHTML = `<p class="unwind-error">Error generating statistics: ${escapeHtml(error.message)}</p>`;
     }
   }
 
-  function settingsMarkup() {
-    return `<details class="unwind-settings"><summary>Settings</summary><form id="unwind-settings-form">
-      <p>Filters hide media carrying any matching tag, performer, or gender. Save and regenerate to apply them.</p>
-      <label for="unwind-ignore-tags">Ignored tags (IDs or names, comma separated)</label>
-      <input id="unwind-ignore-tags" type="text" value="${escapeHtml(settings.ignoredTags.join(", "))}">
-      <label for="unwind-ignore-performers">Ignored performers (IDs or names, comma separated)</label>
-      <input id="unwind-ignore-performers" type="text" value="${escapeHtml(settings.ignoredPerformers.join(", "))}">
-      <label for="unwind-ignore-genders">Ignored genders (comma separated)</label>
-      <input id="unwind-ignore-genders" type="text" placeholder="FEMALE, MALE" value="${escapeHtml(settings.ignoredGenders.join(", "))}">
-      <button type="submit" class="unwind-button">Save & apply</button></form></details>`;
-  }
-
   async function renderUnwindStatsSection(targetElement) {
     if (targetElement.querySelector("#unwind-stats-section")) return;
+    const pageId = ++statsPageId;
+    // The library can change while the user is elsewhere in Stash. A new Stats
+    // page is a fresh visit, so do not reuse data or completed year calculations.
+    invalidateLibraryCache();
     const statsContainer = document.createElement("div");
     statsContainer.id = "unwind-stats-section"; statsContainer.className = "unwind-plugin-container";
     statsContainer.innerHTML = `<header class="unwind-header">
@@ -1339,17 +1625,14 @@
         </div>
         <h2>in Review</h2>
       </div>
-      <div class="unwind-header-controls">
-        <button id="unwind-share-button" type="button" class="unwind-button">Share PNG</button>
-      </div>
     </header>
     <div id="unwind-stats-content"><p>Loading available years…</p></div>`;
     targetElement.appendChild(statsContainer);
     const yearSelector = statsContainer.querySelector("#unwind-year-selector");
     const contentDiv = statsContainer.querySelector("#unwind-stats-content");
-    statsContainer.querySelector("#unwind-share-button").addEventListener("click", shareRecap);
     try {
       const availableYears = await getAvailableYears();
+      if (pageId !== statsPageId) return;
       if (!availableYears.length) {
         contentDiv.innerHTML = "<p>No years with activity are available to generate statistics.</p>"; yearSelector.style.display = "none"; return;
       }
@@ -1357,6 +1640,7 @@
       yearSelector.addEventListener("change", (event) => generateStatsForYear(Number.parseInt(event.target.value, 10)));
       await generateStatsForYear(availableYears[0]);
     } catch (error) {
+      if (pageId !== statsPageId) return;
       console.error(error); contentDiv.innerHTML = `<p class="unwind-error">Error loading data: ${escapeHtml(error.message)}</p>`;
     }
   }
