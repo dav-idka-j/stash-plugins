@@ -208,5 +208,17 @@ function runTimer(delay) { const entry = [...timers.entries()].find(([, timer]) 
   assert.equal(coloredFont.style.color, '#843C3D');
   assert.match(coloredFont.textContent, /nfufu/);
   assert.equal(findAllByTag(formattedTooltip, 'FONT').length, 1);
+
+  box = firstBox();
+  const viewportTooltip = tooltip(box);
+  viewportTooltip.rect = { left: 700, top: 500, width: 280, height: 100, right: 980, bottom: 600 };
+  context.window.innerWidth = 800;
+  context.window.innerHeight = 600;
+  box.listeners.mouseenter[0]();
+  assert.equal(viewportTooltip.style.transform, 'translate(-188px, -8px)');
+  viewportTooltip.rect = { left: -50, top: 700, width: 280, height: 100, right: 230, bottom: 800 };
+  windowListeners.resize[0]();
+  assert.equal(viewportTooltip.style.transform, 'translate(58px, -208px)');
+  assert.ok(windowListeners.scroll[0]);
   console.log('BooruNotes subtle-tooltip smoke test passed.');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -49,6 +49,8 @@
   let suppressClickUntil = 0;
   let lastPointer = null;
   let statusFadeTimer = null;
+  const visibleTooltips = new Set();
+  const TOOLTIP_VIEWPORT_MARGIN = 8;
   const SAVED_FADE_DELAY = 2000;
   const STATUS_FADE_DURATION = 300;
   const MIN_NOTE_WIDTH = 0.02;
@@ -625,6 +627,31 @@
     box.style.height = percent(note.height);
   }
 
+  function positionTooltip(tooltip) {
+    if (tooltip.style.display === "none") return;
+    tooltip.style.transform = "translate(0px, 0px)";
+    const rect = tooltip.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || document.documentElement?.clientWidth || 0;
+    const viewportHeight = window.innerHeight || document.documentElement?.clientHeight || 0;
+    if (!rect.width || !rect.height || !viewportWidth || !viewportHeight) return;
+
+    const margin = TOOLTIP_VIEWPORT_MARGIN;
+    const maxLeft = Math.max(margin, viewportWidth - rect.width - margin);
+    const maxTop = Math.max(margin, viewportHeight - rect.height - margin);
+    const left = clamp(rect.left, margin, maxLeft);
+    const top = clamp(rect.top, margin, maxTop);
+    tooltip.style.transform = `translate(${left - rect.left}px, ${top - rect.top}px)`;
+  }
+
+  function positionVisibleTooltips() {
+    for (const tooltip of visibleTooltips) positionTooltip(tooltip);
+  }
+
+  function hideVisibleTooltips() {
+    for (const tooltip of visibleTooltips) tooltip.style.display = "none";
+    visibleTooltips.clear();
+  }
+
   function createFloatingNote(note) {
     const box = document.createElement("div");
     box.className = "booru-notes-floating-note";
@@ -715,12 +742,15 @@
 
     const showTooltip = () => {
       tooltip.style.display = "block";
+      visibleTooltips.add(tooltip);
+      positionTooltip(tooltip);
       box.style.background = "rgba(0, 0, 0, 0.45)";
       box.style.borderColor = "rgba(255, 255, 255, 0.7)";
       box.style.zIndex = "40";
       if (resizeHandle) resizeHandle.style.display = "block";
     };
     const hideTooltip = () => {
+      visibleTooltips.delete(tooltip);
       tooltip.style.display = "none";
       box.style.background = "rgba(0, 0, 0, 0.25)";
       box.style.borderColor = "rgba(255, 255, 255, 0.35)";
@@ -785,10 +815,12 @@
     const { root, image, container } = overlay;
     root.style.display = state.overlayVisible ? "block" : "none";
     overlay.hint.style.display = state.overlayVisible && overlay.hintVisible ? "block" : "none";
+    if (!state.overlayVisible) hideVisibleTooltips();
     const imageRect = image.getBoundingClientRect();
     const containerRect = container.getBoundingClientRect();
     if (!imageRect.width || !imageRect.height) {
       root.style.visibility = "hidden";
+      hideVisibleTooltips();
       hideHint();
       return;
     }
@@ -799,6 +831,7 @@
     root.style.width = `${imageRect.width}px`;
     root.style.height = `${imageRect.height}px`;
     if (lastPointer) updateHintFromPointer(lastPointer);
+    positionVisibleTooltips();
   }
 
   function renderEditor() {
@@ -906,6 +939,7 @@
 
   function renderFloatingNotes() {
     if (!overlay) return;
+    visibleTooltips.clear();
     overlay.notesLayer.replaceChildren();
     for (const note of state.notes) {
       const displayedNote =
@@ -1022,6 +1056,7 @@
     window.addEventListener?.("pointermove", updateHintFromPointer);
     window.addEventListener?.("blur", hideHint);
     window.addEventListener?.("resize", positionOverlay);
+    window.addEventListener?.("scroll", positionVisibleTooltips, true);
     renderFloatingNotes();
   }
 
@@ -1129,6 +1164,7 @@
   }
 
   function removeOverlay() {
+    hideVisibleTooltips();
     cancelEditorDrag();
     removeDragListeners();
     drag = null;
@@ -1140,6 +1176,7 @@
     window.removeEventListener?.("pointermove", updateHintFromPointer);
     window.removeEventListener?.("blur", hideHint);
     window.removeEventListener?.("resize", positionOverlay);
+    window.removeEventListener?.("scroll", positionVisibleTooltips, true);
     overlay.root.remove();
     overlay = null;
     lastPointer = null;
