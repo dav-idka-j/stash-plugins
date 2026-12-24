@@ -3,12 +3,12 @@
 This repository contains plugins for the organizer [Stash](https://stashapp.cc/).
 
 ### Tested Stash Version
-These plugins have been tested to work with Stash version `v0.30.X`.
+These plugins have been tested to work with Stash version `v0.31.0+`.
 
-- **CommunityScriptsUILibrary**: A shared library providing common helper functions for other plugins, such as GraphQL API requests and UI element manipulation. This is a simple copy of the content of the [CommunityScripts](https://github.com/stashapp/CommunityScripts/tree/main/plugins/CommunityScriptsUILibrary) and is included for the `requires` dependency mechanism to work properly within this index, as per [Stash plugin documentation](https://docs.stashapp.cc/in-app-manual/plugins/#creating-plugins).
+- **CommunityScriptsUILibrary**: A shared library providing common helper functions for other plugins, such as GraphQL API requests and UI element manipulation. This is a copy of [CommunityScripts](https://github.com/stashapp/CommunityScripts/tree/main/plugins/CommunityScriptsUILibrary) and is included for the `requires` dependency mechanism to work properly within this index, as per [Stash plugin documentation](https://docs.stashapp.cc/in-app-manual/plugins/#creating-plugins).
 - **StashGraphs**: A shared charting library for rendering visualizations like bar, pie, and radar charts using [Chart.js](https://www.chartjs.org).
 - **OCountStatistics**: Provides locally computed, statistical insights and visualizations instance under `<stash-url>/stats`.
-- **Unwind**: A "year in review" plugin that presents a summary of user activity for a given yearunder `<stash-url>/stats`.
+- **Unwind**: A "year in review" plugin that presents a summary of user activity for a given year under `<stash-url>/stats`.
 
 ## Installation
 To install plugins, please consult the official StashApp manual for plugin installation instructions: [StashApp Plugin Installation Guide](https://docs.stashapp.cc/in-app-manual/plugins/)
@@ -36,4 +36,18 @@ To build the plugins, you will need the following tools installed:
 To build all plugins and update `index.yml`:
 ```bash
 make
+```
+
+## Testing Unwind
+
+The Unwind tests live in `tests/unwind/`, outside `plugins/Unwind/`, so they are not included in the plugin archives. They use Node.js and have no additional package dependencies.
+
+From the repository root, run the complete Unwind test suite:
+```bash
+node tests/unwind/run.cjs
+```
+
+To run an individual test file:
+```bash
+node tests/unwind/test-unwind-debug.cjs
 ```

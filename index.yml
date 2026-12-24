@@ -9,9 +9,9 @@
 - id: OCountStatistics
   name: O-Count Statistics
   version: "1.0.3"
-  date: 2026-12-19 09:46:19
+  date: 2026-12-19 12:56:36
   path: bin/OCountStatistics.zip
-  sha256: 5a1de961524bd341d3e692e9ecf25f7d8c83d9dfc2701d8524ba68bdfd8fe9af
+  sha256: 87d9c2dfb5127a40ec8d99f7b5a7c52cd1a74ea4269d2b72252a88d2d6a4c021
   metadata:
     description: A plugin for providing locally computed, statistical insights and visualizations
       instance
@@ -21,17 +21,17 @@
 - id: StashGraphs
   name: StashGraphs
   version: "1.1.0"
-  date: 2026-01-01 11:20:43
+  date: 2026-12-19 09:52:15
   path: bin/StashGraphs.zip
   sha256: 597d5feb09da17ff282953c708c0340eb1f87492bb16197a99aacff6c5c3f617
   metadata:
     description: Charting UI helper library
 - id: Unwind
   name: Unwind
-  version: "0.1.1"
-  date: 2026-12-19 09:46:25
+  version: "1.0.0"
+  date: 2026-12-24 09:11:10
   path: bin/Unwind.zip
-  sha256: c4ca9618d9d01cfde238beabaccb3255948e50122cad914e270c0baa1b6780e9
+  sha256: 52ddc2ed3956682391dc102c69108cf6e087024ac4a05becf937a5a0b8ec4842
   metadata:
     description: A "year in review" plugin
   requires:
