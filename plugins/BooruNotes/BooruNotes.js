@@ -1,19 +1,19 @@
 (function () {
   "use strict";
 
-  if (window.compendium) {
-    console.log("Compendium plugin is already loaded");
+  if (window.booruNotes) {
+    console.log("BooruNotes plugin is already loaded");
     return;
   }
 
-  window.compendium = {};
-  console.log("Compendium plugin started");
+  window.booruNotes = {};
+  console.log("BooruNotes plugin started");
 
-  const OVERLAY_ROOT_ID = "compendium-overlay";
-  const STATUS_ID = "compendium-status";
-  const CUSTOM_FIELD = "compendium";
+  const OVERLAY_ROOT_ID = "booru-notes-overlay";
+  const STATUS_ID = "booru-notes-status";
+  const CUSTOM_FIELD = "booruNotes";
   const FIND_IMAGE_QUERY = `
-    query CompendiumFindImage($id: ID!) {
+    query BooruNotesFindImage($id: ID!) {
       findImage(id: $id) {
         id
         custom_fields
@@ -21,7 +21,7 @@
     }
   `;
   const UPDATE_NOTES_MUTATION = `
-    mutation CompendiumUpdateNotes($input: ImageUpdateInput!) {
+    mutation BooruNotesUpdateNotes($input: ImageUpdateInput!) {
       imageUpdate(input: $input) {
         id
         custom_fields
@@ -33,7 +33,6 @@
     imageId: null,
     notes: [],
     raw: "",
-    loaded: false,
     loading: false,
     saving: false,
     readOnly: false,
@@ -46,11 +45,14 @@
   };
   let overlay = null;
   let drag = null;
+  let editorDrag = null;
   let suppressClickUntil = 0;
   let lastPointer = null;
   let statusFadeTimer = null;
   const SAVED_FADE_DELAY = 2000;
   const STATUS_FADE_DURATION = 300;
+  const MIN_NOTE_WIDTH = 0.02;
+  const MIN_NOTE_HEIGHT = 0.03;
 
   function getImageId() {
     const match = window.location.pathname.match(/^\/images\/(\d+)\/?$/);
@@ -119,7 +121,7 @@
   function reportError(imageId, error, operation) {
     if (!isCurrentImage(imageId)) return;
     setStatus(`Error: ${error?.message ?? String(error)}`);
-    console.error(`Compendium ${operation} failed`, error);
+    console.error(`BooruNotes ${operation} failed`, error);
   }
 
   function clearConflict() {
@@ -142,15 +144,225 @@
     return Number(value.toFixed(6));
   }
 
+  const NOTE_ALLOWED_TAGS = new Set([
+    "div",
+    "span",
+    "font",
+    "b",
+    "strong",
+    "i",
+    "em",
+    "u",
+    "s",
+    "br",
+  ]);
+  const NOTE_STYLE_PROPERTIES = new Map([
+    ["color", "color"],
+    ["background-color", "backgroundColor"],
+    ["font-family", "fontFamily"],
+    ["font-size", "fontSize"],
+  ]);
+  const NOTE_FONT_FAMILIES = new Set([
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "arial",
+    "helvetica",
+    "georgia",
+    "verdana",
+    "times new roman",
+    "courier new",
+    "trebuchet ms",
+    "tahoma",
+  ]);
+  const NOTE_FONT_SIZE_LIMITS = {
+    px: [10, 32],
+    rem: [0.75, 2],
+    em: [0.75, 2],
+    "%": [75, 200],
+  };
+
+  function appendNoteText(parent, value) {
+    if (!value) return;
+    if (typeof document.createTextNode === "function") {
+      parent.appendChild(document.createTextNode(value));
+      return;
+    }
+    // Fallback for non-browser DOM shims; textContent keeps this safe.
+    const text = document.createElement("span");
+    text.textContent = value;
+    parent.appendChild(text);
+  }
+
+  function sanitizeNoteColor(value) {
+    const color = value.trim();
+    if (/^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) {
+      return color;
+    }
+    if (/^[a-z]+$/i.test(color)) {
+      const named = color.toLowerCase();
+      if (!["expression", "url", "var", "attr", "env", "calc"].includes(named)) {
+        return color;
+      }
+    }
+    const functional = color.match(/^(rgb|rgba|hsl|hsla)\((.*)\)$/i);
+    if (
+      !functional ||
+      !/^[0-9%,.\s+\-\/]+$/.test(functional[2]) ||
+      !/\d/.test(functional[2])
+    ) {
+      return null;
+    }
+    return `${functional[1].toLowerCase()}(${functional[2]})`;
+  }
+
+  function sanitizeNoteFontFamily(value) {
+    const family = value
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+    return NOTE_FONT_FAMILIES.has(family) ? family : null;
+  }
+
+  function sanitizeNoteFontSize(value) {
+    const match = value.trim().match(/^((?:\d+(?:\.\d+)?|\.\d+))(px|rem|em|%)$/i);
+    if (!match) return null;
+    const amount = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    const [minimum, maximum] = NOTE_FONT_SIZE_LIMITS[unit];
+    if (!Number.isFinite(amount) || amount < minimum || amount > maximum) {
+      return null;
+    }
+    return `${amount}${unit}`;
+  }
+
+  function sanitizeNoteStyles(source) {
+    const styles = {};
+    for (const declaration of source.split(";")) {
+      const colon = declaration.indexOf(":");
+      if (colon === -1) continue;
+      const property = declaration.slice(0, colon).trim().toLowerCase();
+      const target = NOTE_STYLE_PROPERTIES.get(property);
+      if (!target) continue;
+      const value = declaration.slice(colon + 1).trim();
+      let sanitized = null;
+      if (property === "color" || property === "background-color") {
+        sanitized = sanitizeNoteColor(value);
+      } else if (property === "font-family") {
+        sanitized = sanitizeNoteFontFamily(value);
+      } else if (property === "font-size") {
+        sanitized = sanitizeNoteFontSize(value);
+      }
+      if (sanitized !== null) styles[target] = sanitized;
+    }
+    return styles;
+  }
+
+  function parseNoteAttributes(tag, source) {
+    if (!source.trim()) return {};
+    if (tag === "font") {
+      const match = source.match(/^\s*color\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))\s*$/i);
+      if (!match) return null;
+      const color = sanitizeNoteColor(match[1] ?? match[2] ?? match[3] ?? "");
+      return color === null ? null : { color };
+    }
+    if (tag !== "div" && tag !== "span") return null;
+    const match = source.match(/^\s*style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))\s*$/i);
+    if (!match) return null;
+    return sanitizeNoteStyles(match[1] ?? match[2] ?? match[3] ?? "");
+  }
+
+  function parseNoteTag(token) {
+    const closing = token.match(/^<\/([a-zA-Z][a-zA-Z0-9]*)\s*>$/);
+    if (closing) return { type: "close", tag: closing[1].toLowerCase() };
+    if (/^<br\s*\/?\s*>$/i.test(token)) return { type: "br" };
+    const opening = token.match(/^<([a-zA-Z][a-zA-Z0-9]*)(?:\s+([\s\S]*?))?\s*>$/);
+    if (!opening) return null;
+    return {
+      type: "open",
+      tag: opening[1].toLowerCase(),
+      attributes: opening[2] ?? "",
+    };
+  }
+
+  function renderNoteContent(text) {
+    // This is deliberately a small parser, not a general HTML sanitizer. It
+    // creates only allowlisted elements; all other markup becomes text nodes.
+    const root = typeof document.createDocumentFragment === "function"
+      ? document.createDocumentFragment()
+      : document.createElement("div");
+    const stack = [{ tag: null, node: root }];
+    const tokens = text.match(/<[^>]*>|[^<]+|</g) ?? [];
+
+    for (const token of tokens) {
+      const parent = stack[stack.length - 1].node;
+      if (!token.startsWith("<")) {
+        appendNoteText(parent, token);
+        continue;
+      }
+
+      const parsedTag = parseNoteTag(token);
+      if (!parsedTag) {
+        appendNoteText(parent, token);
+        continue;
+      }
+      if (parsedTag.type === "br") {
+        parent.appendChild(document.createElement("br"));
+        continue;
+      }
+      if (parsedTag.type === "close") {
+        if (!NOTE_ALLOWED_TAGS.has(parsedTag.tag) || parsedTag.tag === "br") {
+          appendNoteText(parent, token);
+          continue;
+        }
+        let matchingIndex = -1;
+        for (let index = stack.length - 1; index > 0; index -= 1) {
+          if (stack[index].tag === parsedTag.tag) {
+            matchingIndex = index;
+            break;
+          }
+        }
+        if (matchingIndex === -1) appendNoteText(parent, token);
+        else stack.length = matchingIndex;
+        continue;
+      }
+      if (!NOTE_ALLOWED_TAGS.has(parsedTag.tag)) {
+        appendNoteText(parent, token);
+        continue;
+      }
+
+      const attributes = parseNoteAttributes(parsedTag.tag, parsedTag.attributes);
+      if (attributes === null) {
+        appendNoteText(parent, token);
+        continue;
+      }
+      const element = document.createElement(parsedTag.tag);
+      for (const [property, value] of Object.entries(attributes)) {
+        element.style[property] = value;
+      }
+      parent.appendChild(element);
+      stack.push({ tag: parsedTag.tag, node: element });
+    }
+    return root;
+  }
+
   function normalizeNote(note, index) {
     const width = clamp(
       Number.isFinite(note.width) ? note.width : 0.16,
-      0.04,
+      MIN_NOTE_WIDTH,
       0.95
     );
     const height = clamp(
       Number.isFinite(note.height) ? note.height : 0.1,
-      0.03,
+      MIN_NOTE_HEIGHT,
       0.95
     );
     const defaultX = 0.04 + (index % 4) * 0.23;
@@ -171,18 +383,18 @@
   function parseNotes(raw) {
     if (raw === undefined || raw === null || raw === "") return [];
     if (typeof raw !== "string") {
-      throw new Error("Unsupported Compendium data format");
+      throw new Error("Unsupported BooruNotes data format");
     }
 
     let data;
     try {
       data = JSON.parse(raw);
     } catch {
-      throw new Error("Invalid Compendium JSON");
+      throw new Error("Invalid BooruNotes JSON");
     }
 
     if (!data || data.version !== 1 || !Array.isArray(data.notes)) {
-      throw new Error("Unsupported Compendium data version");
+      throw new Error("Unsupported BooruNotes data version");
     }
 
     return data.notes.map((note, index) => {
@@ -237,7 +449,7 @@
     setStatus("");
   }
 
-  function saveInlineEdit(noteId, text) {
+  function saveNoteEdit(noteId, text) {
     if (
       state.editingNoteId !== noteId ||
       state.saving ||
@@ -320,8 +532,7 @@
       const notes = parseNotes(raw);
       state.notes = notes;
       state.raw = raw;
-      state.loaded = true;
-      state.readOnly = false;
+        state.readOnly = false;
       clearConflict();
       clearEditing();
       renderFloatingNotes();
@@ -329,8 +540,7 @@
     } catch (error) {
       if (!isCurrentImage(imageId)) return;
       state.notes = [];
-      state.loaded = false;
-      state.readOnly = true;
+        state.readOnly = true;
       clearEditing();
       renderFloatingNotes();
       reportError(imageId, error, "load");
@@ -392,8 +602,7 @@
 
       state.raw = raw;
       state.notes = parseNotes(raw);
-      state.loaded = true;
-      state.readOnly = false;
+        state.readOnly = false;
       clearConflict();
       clearEditing();
       renderFloatingNotes();
@@ -418,7 +627,7 @@
 
   function createFloatingNote(note) {
     const box = document.createElement("div");
-    box.className = "compendium-floating-note";
+    box.className = "booru-notes-floating-note";
     box.dataset.noteId = note.id;
     box.style.position = "absolute";
     box.style.boxSizing = "border-box";
@@ -434,7 +643,6 @@
     box.style.background = "rgba(0, 0, 0, 0.25)";
     box.style.border = "1px solid rgba(255, 255, 255, 0.35)";
     box.tabIndex = 0;
-    box.setAttribute("aria-label", note.text || "Empty note");
 
     const label = document.createElement("div");
     label.textContent = "";
@@ -445,7 +653,8 @@
     box.appendChild(label);
 
     const tooltip = document.createElement("div");
-    tooltip.textContent = note.text;
+    tooltip.replaceChildren();
+    tooltip.appendChild(renderNoteContent(note.text));
     tooltip.style.display = "none";
     tooltip.style.position = "absolute";
     tooltip.style.left = "0";
@@ -463,6 +672,7 @@
     tooltip.style.overflowWrap = "anywhere";
     tooltip.style.pointerEvents = "auto";
     box.appendChild(tooltip);
+    box.setAttribute("aria-label", tooltip.textContent || "Empty note");
 
     const isActiveNote =
       (!state.editingNoteId && !state.draftNote) ||
@@ -593,6 +803,7 @@
 
   function renderEditor() {
     if (!overlay) return;
+    cancelEditorDrag();
     overlay.editorLayer.replaceChildren();
 
     const isDraft = Boolean(state.draftNote);
@@ -603,7 +814,7 @@
 
     const disabled = state.saving || state.loading || state.readOnly || state.conflict;
     const panel = document.createElement("div");
-    panel.id = "compendium-editor";
+    panel.id = "booru-notes-editor";
     panel.style.position = "absolute";
     panel.style.left = "50%";
     panel.style.top = "50%";
@@ -624,6 +835,12 @@
     const heading = document.createElement("div");
     heading.textContent = isDraft ? "New note" : "Edit note";
     heading.style.marginBottom = "0.5rem";
+    heading.style.cursor = "grab";
+    heading.style.touchAction = "none";
+    heading.style.userSelect = "none";
+    heading.addEventListener("pointerdown", (event) =>
+      startEditorDrag(event, panel, heading)
+    );
     panel.appendChild(heading);
 
     const editor = document.createElement("textarea");
@@ -646,7 +863,7 @@
 
     const saveButton = makeButton("Save", "btn btn-sm btn-primary", () => {
       if (isDraft) saveDraftNote(editor.value);
-      else saveInlineEdit(note.id, editor.value);
+      else saveNoteEdit(note.id, editor.value);
     });
     saveButton.disabled = disabled;
     footer.appendChild(saveButton);
@@ -678,7 +895,7 @@
       } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
         if (isDraft) saveDraftNote(editor.value);
-        else saveInlineEdit(note.id, editor.value);
+        else saveNoteEdit(note.id, editor.value);
       }
     });
     overlay.editorLayer.appendChild(panel);
@@ -750,7 +967,7 @@
     const status = document.createElement("div");
     status.id = STATUS_ID;
     status.style.display = "none";
-    status.style.transition = "opacity 300ms ease";
+    status.style.transition = `opacity ${STATUS_FADE_DURATION}ms ease`;
     status.style.position = "absolute";
     status.style.top = "0.5rem";
     status.style.left = "0.5rem";
@@ -815,13 +1032,106 @@
     document.removeEventListener("pointercancel", drag.endHandler);
   }
 
-  function cancelDrag() {
-    removeDragListeners();
-    drag = null;
+  function removeEditorDragListeners() {
+    if (!editorDrag) return;
+    document.removeEventListener("pointermove", editorDrag.moveHandler);
+    document.removeEventListener("pointerup", editorDrag.endHandler);
+    document.removeEventListener("pointercancel", editorDrag.endHandler);
+  }
+
+  function cancelEditorDrag() {
+    if (!editorDrag) return;
+    removeEditorDragListeners();
+    editorDrag.heading.style.cursor = "grab";
+    editorDrag = null;
+  }
+
+  function onEditorDragMove(event) {
+    if (
+      !editorDrag ||
+      (editorDrag.pointerId !== undefined && event.pointerId !== editorDrag.pointerId)
+    ) {
+      return;
+    }
+    const deltaX = event.clientX - editorDrag.startX;
+    const deltaY = event.clientY - editorDrag.startY;
+    if (!editorDrag.moved && Math.abs(deltaX) < 3 && Math.abs(deltaY) < 3) return;
+    editorDrag.moved = true;
+    event.preventDefault();
+
+    const maxLeft = Math.max(0, editorDrag.layerWidth - editorDrag.panelWidth);
+    const maxTop = Math.max(0, editorDrag.layerHeight - editorDrag.panelHeight);
+    const left = clamp(editorDrag.startLeft + deltaX, 0, maxLeft);
+    const top = clamp(editorDrag.startTop + deltaY, 0, maxTop);
+    editorDrag.panel.style.left = `${left}px`;
+    editorDrag.panel.style.top = `${top}px`;
+    editorDrag.panel.style.transform = "none";
+  }
+
+  function endEditorDrag(event) {
+    if (
+      !editorDrag ||
+      (editorDrag.pointerId !== undefined && event.pointerId !== editorDrag.pointerId)
+    ) {
+      return;
+    }
+    cancelEditorDrag();
+  }
+
+  function startEditorDrag(event, panel, heading) {
+    if (
+      editorDrag ||
+      drag ||
+      !overlay ||
+      state.readOnly ||
+      state.conflict ||
+      state.saving ||
+      state.loading ||
+      (event.button !== undefined && event.button !== 0)
+    ) {
+      return;
+    }
+    const layerRect = overlay.editorLayer.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    if (
+      !layerRect.width ||
+      !layerRect.height ||
+      !panelRect.width ||
+      !panelRect.height
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation?.();
+    editorDrag = {
+      panel,
+      heading,
+      layerWidth: layerRect.width,
+      layerHeight: layerRect.height,
+      panelWidth: panelRect.width,
+      panelHeight: panelRect.height,
+      startLeft: panelRect.left - layerRect.left,
+      startTop: panelRect.top - layerRect.top,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerId: event.pointerId,
+      moved: false,
+      moveHandler: null,
+      endHandler: null,
+    };
+    heading.style.cursor = "grabbing";
+    editorDrag.moveHandler = onEditorDragMove;
+    editorDrag.endHandler = endEditorDrag;
+    document.addEventListener("pointermove", editorDrag.moveHandler);
+    document.addEventListener("pointerup", editorDrag.endHandler);
+    document.addEventListener("pointercancel", editorDrag.endHandler);
   }
 
   function removeOverlay() {
-    cancelDrag();
+    cancelEditorDrag();
+    removeDragListeners();
+    drag = null;
     clearStatusFade();
     if (!overlay) return;
     overlay.resizeObserver?.disconnect();
@@ -881,8 +1191,8 @@
       note.x = roundCoordinate(clamp(drag.start.x + dx, 0, 1 - note.width));
       note.y = roundCoordinate(clamp(drag.start.y + dy, 0, 1 - note.height));
     } else {
-      note.width = roundCoordinate(clamp(drag.start.width + dx, 0.04, 1 - drag.start.x));
-      note.height = roundCoordinate(clamp(drag.start.height + dy, 0.03, 1 - drag.start.y));
+      note.width = roundCoordinate(clamp(drag.start.width + dx, MIN_NOTE_WIDTH, 1 - drag.start.x));
+      note.height = roundCoordinate(clamp(drag.start.height + dy, MIN_NOTE_HEIGHT, 1 - drag.start.y));
     }
     if (drag.editing) state.editDraft = { ...note };
     if (drag.isDraft) state.draftNote = { ...note };
@@ -923,6 +1233,7 @@
   function startDrag(event, note, box, mode) {
     if (
       drag ||
+      editorDrag ||
       !overlay ||
       state.readOnly ||
       state.conflict ||
@@ -1020,7 +1331,6 @@
     state.imageId = null;
     state.notes = [];
     state.raw = "";
-    state.loaded = false;
     state.loading = false;
     state.saving = false;
     state.readOnly = false;

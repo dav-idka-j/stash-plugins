@@ -13,7 +13,7 @@ node tests/run.cjs
 Run one test file directly when working on a specific plugin:
 
 ```bash
-node tests/compendium/test-compendium-subtle.cjs
+node tests/booru-notes/test-booru-notes-subtle.cjs
 node tests/unwind/test-unwind-debug.cjs
 ```
 

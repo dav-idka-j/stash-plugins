@@ -6,6 +6,7 @@ This repository contains plugins for the organizer [Stash](https://stashapp.cc/)
 These plugins have been tested to work with Stash version `v0.31.0+`.
 
 - **CommunityScriptsUILibrary**: A shared library providing common helper functions for other plugins, such as GraphQL API requests and UI element manipulation. This is a copy of [CommunityScripts](https://github.com/stashapp/CommunityScripts/tree/main/plugins/CommunityScriptsUILibrary) and is included for the `requires` dependency mechanism to work properly within this index, as per [Stash plugin documentation](https://docs.stashapp.cc/in-app-manual/plugins/#creating-plugins).
+- **BooruNotes**: Adds booru-style notes directly to images, with draggable and resizable annotations, limited text formatting, and persistent storage in image custom fields.
 - **StashGraphs**: A shared charting library for rendering visualizations like bar, pie, and radar charts using [Chart.js](https://www.chartjs.org).
 - **OCountStatistics**: Provides locally computed, statistical insights and visualizations instance under `<stash-url>/stats`.
 - **Unwind**: A "year in review" plugin that presents a summary of user activity for a given year under `<stash-url>/stats`.
@@ -47,7 +48,7 @@ node tests/run.cjs
 
 To run an individual test file:
 ```bash
-node tests/compendium/test-compendium-subtle.cjs
+node tests/booru-notes/test-booru-notes-subtle.cjs
 node tests/unwind/test-unwind-debug.cjs
 ```
 
