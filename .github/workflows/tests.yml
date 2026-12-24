@@ -1,4 +1,4 @@
-name: Unwind Tests
+name: Plugin Tests
 
 on:
   push:
@@ -17,5 +17,5 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Run Unwind tests
-        run: node tests/unwind/run.cjs
+      - name: Run all plugin tests
+        run: node tests/run.cjs

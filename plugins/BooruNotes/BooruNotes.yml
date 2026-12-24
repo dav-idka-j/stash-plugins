@@ -1,0 +1,6 @@
+name: "BooruNotes"
+description: "Add notes directly to images, primarily to explain or translate text."
+version: "1.0.0"
+ui:
+  javascript:
+    - "BooruNotes.js"
