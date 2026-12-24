@@ -8,10 +8,10 @@
     description: CommunityScripts UI helper library
 - id: BooruNotes
   name: BooruNotes
-  version: "1.0.0"
-  date: 2026-12-24 13:34:12
+  version: "1.0.1"
+  date: 2026-12-24 14:02:05
   path: bin/BooruNotes.zip
-  sha256: 57b1dec273ac202f268683ec58931e65d064a52e3320b41af9a0e17eace34b54
+  sha256: 9b9998ed5ea0c53273def1d1027c8a29d616ddd670a98274ba82821c655fd0df
 - id: OCountStatistics
   name: O-Count Statistics
   version: "1.0.3"
