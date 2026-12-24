@@ -1,0 +1,46 @@
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const { pluginPath, cssPath } = require('./helpers.cjs');
+let source = fs.readFileSync(pluginPath, 'utf8');
+source = source.replace(/\}\)\(\);\s*$/, 'globalThis.__renderReleaseEra = renderReleaseEra;\n})();');
+const context = { window: { csLib: { PathElementListener() {} } }, document: {}, console: { log() {}, warn() {}, error() {} } };
+vm.createContext(context);
+vm.runInContext(source, context);
+const item = (id, title) => ({ __typename: 'Scene', id, title, paths: { screenshot: `/${id}.jpg`, preview: `/${id}.mp4` } });
+const stats = { year: 2025, releaseEra: {
+  metricLabel: 'Big Os', topYear: 2020, topCount: 12, missingCount: 1,
+  topItems: [item('era-1', 'Era <One> with a very long title that should be truncated'), item('era-2', 'Era Two')],
+}, oEvents: [], playEvents: [] };
+const html = context.__renderReleaseEra(stats);
+assert(html.includes('<h3 class="section-title">Release Era Breakdown</h3>'));
+assert(!html.includes('section-subtitle'));
+assert(!html.includes('median and span removed'));
+assert(html.includes('unwind-release-highlight'));
+assert(html.includes('unwind-kpi-tile unwind-kpi-tile-with-image unwind-hover-lift'));
+assert(html.includes("background-image:url('/era-1.jpg')"));
+assert(html.includes('unwind-media-grid unwind-release-media-grid'));
+assert.strictEqual((html.match(/unwind-release-media-card/g) || []).length, 2);
+assert.strictEqual((html.match(/unwind-featured-card/g) || []).length, 2);
+assert(html.includes('<div class="unwind-kpi-value">2020</div>'));
+assert(!html.includes('40% of dated activity'));
+assert(!html.includes('unwind-kpi-meta'));
+assert(!html.includes('unwind-media-label'));
+assert(!html.includes('from this release year'));
+assert(!html.includes('From 2020'));
+assert(!html.includes('unwind-subheading'));
+assert(html.includes('Era &lt;One&gt;'));
+assert(html.includes('title="Era &lt;One&gt; with a very long title that should be truncated"'));
+assert(html.includes('data-preview="/era-1.mp4"'));
+assert(html.includes('Excludes 1'));
+assert(!html.includes('[Object object]'));
+const css = fs.readFileSync(cssPath, 'utf8');
+assert(css.includes('.unwind-plugin-container .unwind-release-media-grid'));
+assert(css.includes('.unwind-plugin-container .unwind-release-highlight .unwind-kpi-tile'));
+assert(css.includes('.unwind-plugin-container .unwind-featured-card .unwind-media-card-body strong {'));
+assert(css.includes('text-overflow: ellipsis;'));
+assert(css.includes('white-space: nowrap;'));
+assert(css.includes('.unwind-plugin-container .unwind-tag-card-overlay strong {'));
+assert(css.includes('.unwind-plugin-container .unwind-profile-candidate h4 {'));
+assert(!css.includes('unwind-release-media-card .unwind-media-card-body strong'));
+console.log('Release Era featured-card tests passed');
