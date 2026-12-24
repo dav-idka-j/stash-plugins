@@ -38,16 +38,17 @@ To build all plugins and update `index.yml`:
 make
 ```
 
-## Testing Unwind
+## Testing Plugins
 
-The Unwind tests live in `tests/unwind/`, outside `plugins/Unwind/`, so they are not included in the plugin archives. They use Node.js and have no additional package dependencies.
-
-From the repository root, run the complete Unwind test suite:
+Tests live in `tests/<plugin>/`, outside the plugin archives, and use Node.js with no additional package dependencies. Run the complete repository test suite from the repository root:
 ```bash
-node tests/unwind/run.cjs
+node tests/run.cjs
 ```
 
 To run an individual test file:
 ```bash
+node tests/compendium/test-compendium-subtle.cjs
 node tests/unwind/test-unwind-debug.cjs
 ```
+
+See [tests/README.md](tests/README.md) for the test-file naming convention and instructions for adding tests for existing or new plugins. GitHub Actions runs the complete suite on pushes and pull requests.
