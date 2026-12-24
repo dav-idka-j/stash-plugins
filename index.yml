@@ -6,10 +6,16 @@
   sha256: 5862e0324804aef69e80e78f5cb0854696ac43bb4f32ada9b4b0cce7f281262e
   metadata:
     description: CommunityScripts UI helper library
+- id: BooruNotes
+  name: BooruNotes
+  version: "1.0.0"
+  date: 2026-12-24 13:34:12
+  path: bin/BooruNotes.zip
+  sha256: 57b1dec273ac202f268683ec58931e65d064a52e3320b41af9a0e17eace34b54
 - id: OCountStatistics
   name: O-Count Statistics
   version: "1.0.3"
-  date: 2026-12-19 12:56:36
+  date: 2026-12-24 10:28:03
   path: bin/OCountStatistics.zip
   sha256: 87d9c2dfb5127a40ec8d99f7b5a7c52cd1a74ea4269d2b72252a88d2d6a4c021
   metadata:
@@ -29,9 +35,9 @@
 - id: Unwind
   name: Unwind
   version: "1.0.0"
-  date: 2026-12-24 09:11:10
+  date: 2026-12-24 12:35:48
   path: bin/Unwind.zip
-  sha256: 52ddc2ed3956682391dc102c69108cf6e087024ac4a05becf937a5a0b8ec4842
+  sha256: ec0fc9be652c3cc66f609dcf5885c01e802aa9be7e51fe44991b0fc5a44979c8
   metadata:
     description: A "year in review" plugin
   requires:
