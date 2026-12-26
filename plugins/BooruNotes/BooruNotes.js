@@ -638,9 +638,28 @@
     const margin = TOOLTIP_VIEWPORT_MARGIN;
     const maxLeft = Math.max(margin, viewportWidth - rect.width - margin);
     const maxTop = Math.max(margin, viewportHeight - rect.height - margin);
-    const left = clamp(rect.left, margin, maxLeft);
-    const top = clamp(rect.top, margin, maxTop);
-    tooltip.style.transform = `translate(${left - rect.left}px, ${top - rect.top}px)`;
+    const boxRect = tooltip.parentElement?.getBoundingClientRect();
+
+    let targetLeft = clamp(rect.left, margin, maxLeft);
+    let targetTop = clamp(rect.top, margin, maxTop);
+
+    if (boxRect) {
+      if (boxRect.bottom + rect.height + margin <= viewportHeight) {
+        targetLeft = clamp(boxRect.left, margin, maxLeft);
+        targetTop = boxRect.bottom;
+      } else if (boxRect.top - rect.height - margin >= 0) {
+        targetLeft = clamp(boxRect.left, margin, maxLeft);
+        targetTop = boxRect.top - rect.height;
+      } else if (boxRect.right + rect.width + margin <= viewportWidth) {
+        targetLeft = boxRect.right;
+        targetTop = clamp(boxRect.top, margin, maxTop);
+      } else if (boxRect.left - rect.width - margin >= 0) {
+        targetLeft = boxRect.left - rect.width;
+        targetTop = clamp(boxRect.top, margin, maxTop);
+      }
+    }
+
+    tooltip.style.transform = `translate(${targetLeft - rect.left}px, ${targetTop - rect.top}px)`;
   }
 
   function positionVisibleTooltips() {
