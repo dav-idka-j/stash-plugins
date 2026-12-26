@@ -72,6 +72,12 @@
       if (!match) continue;
       const rect = image.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
+      if (
+        typeof image.checkVisibility === "function" &&
+        !image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      ) {
+        continue;
+      }
       if (rect.left <= centerX && rect.right >= centerX) {
         best = { image, imageId: match[1] };
         break;
@@ -87,9 +93,54 @@
       : null;
   }
 
+  function findMangaReaderTarget() {
+    const imgs =
+      document.querySelectorAll?.(
+        '.manga-reader-page img[src*="/image/"], .manga-reader-scroll-page img[src*="/image/"]'
+      ) || [];
+    if (!imgs.length) return null;
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+    const centerX = vw / 2;
+    const centerY = vh / 2;
+
+    let best = null;
+    for (const image of imgs) {
+      const src = image.getAttribute("src") || image.src || "";
+      const match = src.match(/\/image\/(\d+)\/image/);
+      if (!match) continue;
+      const rect = image.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      if (
+        typeof image.checkVisibility === "function" &&
+        !image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      ) {
+        continue;
+      }
+      const inX = rect.left <= centerX && rect.right >= centerX;
+      const inY = rect.top <= centerY && rect.bottom >= centerY;
+      if (inX && inY) {
+        best = { image, imageId: match[1] };
+        break;
+      }
+      if (!best) best = { image, imageId: match[1] };
+    }
+    if (!best) return null;
+    const container =
+      best.image.closest(
+        ".manga-reader-screen, .manga-reader-page, .manga-reader-scroll-page"
+      ) || best.image.parentElement;
+    return container
+      ? { imageId: best.imageId, container, image: best.image }
+      : null;
+  }
+
   function findActiveTarget() {
     const lightbox = findLightboxTarget();
     if (lightbox) return lightbox;
+
+    const mangaReader = findMangaReaderTarget();
+    if (mangaReader) return mangaReader;
 
     const match = window.location.pathname.match(/^\/images\/(\d+)\/?$/);
     if (!match) return null;
@@ -679,26 +730,48 @@
     if (!rect.width || !rect.height || !viewportWidth || !viewportHeight) return;
 
     const margin = TOOLTIP_VIEWPORT_MARGIN;
-    const maxLeft = Math.max(margin, viewportWidth - rect.width - margin);
-    const maxTop = Math.max(margin, viewportHeight - rect.height - margin);
+    const overlayRect = overlay?.root?.getBoundingClientRect?.();
+    const hasOverlayBounds =
+      overlayRect &&
+      overlayRect.width > 0 &&
+      overlayRect.height > 0 &&
+      Number.isFinite(overlayRect.left) &&
+      Number.isFinite(overlayRect.top) &&
+      Number.isFinite(overlayRect.right) &&
+      Number.isFinite(overlayRect.bottom);
+    const minLeft = hasOverlayBounds
+      ? Math.max(margin, overlayRect.left + margin)
+      : margin;
+    const minTop = hasOverlayBounds
+      ? Math.max(margin, overlayRect.top + margin)
+      : margin;
+    const maxLeftBound = hasOverlayBounds
+      ? Math.min(viewportWidth - rect.width - margin, overlayRect.right - rect.width - margin)
+      : viewportWidth - rect.width - margin;
+    const maxTopBound = hasOverlayBounds
+      ? Math.min(viewportHeight - rect.height - margin, overlayRect.bottom - rect.height - margin)
+      : viewportHeight - rect.height - margin;
+
+    const maxLeft = Math.max(minLeft, maxLeftBound);
+    const maxTop = Math.max(minTop, maxTopBound);
     const boxRect = tooltip.parentElement?.getBoundingClientRect();
 
-    let targetLeft = clamp(rect.left, margin, maxLeft);
-    let targetTop = clamp(rect.top, margin, maxTop);
+    let targetLeft = clamp(rect.left, minLeft, maxLeft);
+    let targetTop = clamp(rect.top, minTop, maxTop);
 
     if (boxRect) {
-      if (boxRect.bottom + rect.height + margin <= viewportHeight) {
-        targetLeft = clamp(boxRect.left, margin, maxLeft);
+      if (boxRect.bottom + rect.height <= maxTop + rect.height) {
+        targetLeft = clamp(boxRect.left, minLeft, maxLeft);
         targetTop = boxRect.bottom;
-      } else if (boxRect.top - rect.height - margin >= 0) {
-        targetLeft = clamp(boxRect.left, margin, maxLeft);
+      } else if (boxRect.top - rect.height >= minTop) {
+        targetLeft = clamp(boxRect.left, minLeft, maxLeft);
         targetTop = boxRect.top - rect.height;
-      } else if (boxRect.right + rect.width + margin <= viewportWidth) {
+      } else if (boxRect.right + rect.width <= maxLeft + rect.width) {
         targetLeft = boxRect.right;
-        targetTop = clamp(boxRect.top, margin, maxTop);
-      } else if (boxRect.left - rect.width - margin >= 0) {
+        targetTop = clamp(boxRect.top, minTop, maxTop);
+      } else if (boxRect.left - rect.width >= minLeft) {
         targetLeft = boxRect.left - rect.width;
-        targetTop = clamp(boxRect.top, margin, maxTop);
+        targetTop = clamp(boxRect.top, minTop, maxTop);
       }
     }
 
@@ -1550,8 +1623,19 @@
     }
   }
 
+  let scrollUpdatePending = false;
+  function onScrollUpdate() {
+    if (scrollUpdatePending) return;
+    scrollUpdatePending = true;
+    requestAnimationFrame(() => {
+      scrollUpdatePending = false;
+      update();
+    });
+  }
+
   document.addEventListener("keydown", handleKeyboard);
   document.addEventListener("transitionend", update, true);
+  window.addEventListener?.("scroll", onScrollUpdate, true);
   const observer = new MutationObserver(update);
   observer.observe(document.body, {
     childList: true,
