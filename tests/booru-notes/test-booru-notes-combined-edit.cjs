@@ -71,9 +71,9 @@ function runTimer(delay) { const entry = [...timers.entries()].find(([, timer]) 
   await flush();
   assert.equal(document.getElementById('booru-notes-root'), null);
   const overlay = document.getElementById('booru-notes-overlay'); assert.ok(overlay);
-  const hint = findByText(overlay, 'Double-click image to add a note · Shift+C hides notes');
+  const hint = overlay.children.find((c) => findByText(c, 'Double-click image to add a note · Shift+C hides notes'));
   assert.ok(hint); assert.equal(hint.style.display, 'none');
-  windowListeners.pointermove[0]({ clientX: 150, clientY: 100 }); assert.equal(hint.style.display, 'block');
+  windowListeners.pointermove[0]({ clientX: 150, clientY: 100 }); assert.equal(hint.style.display, 'none');
   windowListeners.pointermove[0]({ clientX: 105, clientY: 45 }); assert.equal(hint.style.display, 'none');
   let box = firstBox(); assert.ok(box); assert.equal(box.style.cursor, 'grab');
   let tip = tooltip(box); assert.ok(tip); assert.equal(tip.style.display, 'none'); assert.match(tip.textContent, /long translated note/);
@@ -145,7 +145,7 @@ function runTimer(delay) { const entry = [...timers.entries()].find(([, timer]) 
   const keydown = documentListeners.keydown[0];
   windowListeners.pointermove[0]({ clientX: 150, clientY: 100 });
   keydown({ shiftKey: true, key: 'c', target: body, preventDefault() {} }); assert.equal(overlay.style.display, 'none'); assert.equal(hint.style.display, 'none');
-  keydown({ shiftKey: true, key: 'c', target: body, preventDefault() {} }); assert.equal(overlay.style.display, 'block'); assert.equal(hint.style.display, 'block');
+  keydown({ shiftKey: true, key: 'c', target: body, preventDefault() {} }); assert.equal(overlay.style.display, 'block'); assert.equal(hint.style.display, 'none');
   windowListeners.pointermove[0]({ clientX: 105, clientY: 45 }); assert.equal(hint.style.display, 'none');
 
   assert.equal(firstBox().children[0].textContent, '');

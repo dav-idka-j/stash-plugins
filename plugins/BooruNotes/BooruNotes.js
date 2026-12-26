@@ -57,9 +57,10 @@
   const MIN_NOTE_HEIGHT = 0.03;
 
   function findLightboxTarget() {
-    const imgs = document.querySelectorAll(
-      '.Lightbox-carousel-image-wrapper img[src*="/image/"], .Lightbox img[src*="/image/"]'
-    );
+    const imgs =
+      document.querySelectorAll?.(
+        '.Lightbox-carousel-image-wrapper img[src*="/image/"], .Lightbox img[src*="/image/"]'
+      ) || [];
     if (!imgs.length) return null;
     const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
     const centerX = vw / 2;
@@ -143,16 +144,16 @@
     currentOverlay.statusText.textContent = message;
     currentOverlay.status.style.display = message ? "flex" : "none";
     currentOverlay.status.style.opacity = message ? "1" : "0";
-    if (message !== "Saved") return;
+    if (!message?.startsWith("Saved")) return;
 
     statusFadeTimer = setTimeout(() => {
-      if (overlay !== currentOverlay || currentOverlay.statusText.textContent !== "Saved") {
+      if (overlay !== currentOverlay || currentOverlay.statusText.textContent !== message) {
         statusFadeTimer = null;
         return;
       }
       currentOverlay.status.style.opacity = "0";
       statusFadeTimer = setTimeout(() => {
-        if (overlay === currentOverlay && currentOverlay.statusText.textContent === "Saved") {
+        if (overlay === currentOverlay && currentOverlay.statusText.textContent === message) {
           currentOverlay.status.style.display = "none";
         }
         statusFadeTimer = null;
