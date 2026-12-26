@@ -1,6 +1,15 @@
 name: "BooruNotes"
 description: "Add notes directly to images, primarily to explain or translate text."
-version: "1.0.0"
+version: "1.1.0"
+interface: raw
+exec:
+  - python
+  - "{pluginDir}/booru_notes_task.py"
+tasks:
+  - name: "Clear all data"
+    description: "Removes all booru_notes custom field data from every image in Stash."
+    defaultArgs:
+      mode: clear
 ui:
   javascript:
     - "BooruNotes.js"
