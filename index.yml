@@ -1,9 +1,9 @@
 - id: BooruNotes
   name: BooruNotes
   version: "1.1.0"
-  date: 2026-12-26 17:37:01
+  date: 2026-12-26 18:00:17
   path: bin/BooruNotes.zip
-  sha256: 1123badaa4eb06538cc1d34c71934e7f98bee744a0f62e8215a03ffd279f5b36
+  sha256: a714efc7becd70e3287e79925d3dcaad3688dbc397adb9edb7db7a2d842378f2
 - id: CommunityScriptsUILibrary
   name: CommunityScriptsUILibrary
   version: "1.0.0"
