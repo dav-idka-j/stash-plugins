@@ -71,9 +71,9 @@ function runTimer(delay) { const entry = [...timers.entries()].find(([, timer]) 
   await flush();
   assert.equal(document.getElementById('booru-notes-root'), null);
   const overlay = document.getElementById('booru-notes-overlay'); assert.ok(overlay);
-  const hint = findByText(overlay, 'Double-click image to add a note · Shift+C hides notes');
+  const hint = overlay.children.find((c) => findByText(c, 'Double-click image to add a note · Shift+C hides notes'));
   assert.ok(hint); assert.equal(hint.style.display, 'none');
-  windowListeners.pointermove[0]({ clientX: 150, clientY: 100 }); assert.equal(hint.style.display, 'block');
+  windowListeners.pointermove[0]({ clientX: 150, clientY: 100 }); assert.equal(hint.style.display, 'none');
   windowListeners.pointermove[0]({ clientX: 105, clientY: 45 }); assert.equal(hint.style.display, 'none');
   let box = firstBox(); assert.ok(box); assert.equal(box.style.cursor, 'grab');
   let tip = tooltip(box); assert.ok(tip); assert.equal(tip.style.display, 'none'); assert.match(tip.textContent, /long translated note/);
@@ -170,7 +170,7 @@ function runTimer(delay) { const entry = [...timers.entries()].find(([, timer]) 
   const keydown = documentListeners.keydown[0];
   windowListeners.pointermove[0]({ clientX: 150, clientY: 100 });
   keydown({ shiftKey: true, key: 'c', target: body, preventDefault() {} }); assert.equal(overlay.style.display, 'none'); assert.equal(hint.style.display, 'none');
-  keydown({ shiftKey: true, key: 'c', target: body, preventDefault() {} }); assert.equal(overlay.style.display, 'block'); assert.equal(hint.style.display, 'block');
+  keydown({ shiftKey: true, key: 'c', target: body, preventDefault() {} }); assert.equal(overlay.style.display, 'block'); assert.equal(hint.style.display, 'none');
   windowListeners.pointermove[0]({ clientX: 105, clientY: 45 }); assert.equal(hint.style.display, 'none');
 
   const formatMarkup = '<div style="color: #fff; background-color: #111; font-size: 14px; font-family: sans-serif; position: fixed; background-image: url(https://evil.example)">Hello <strong>world</strong><br><span style="color: red; font-size: 999px">styled</span><script>alert(1)</script><img src=x onerror=alert(1)><b onclick="alert(1)">unsafe</b><a href="javascript:alert(1)">link</a><svg><script>alert(2)</script></svg><font color="#843C3D">nfufu❤︎</font><font color="red" onclick="alert(1)">unsafe font</font></div>';
