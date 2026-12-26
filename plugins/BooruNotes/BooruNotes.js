@@ -610,7 +610,7 @@
       clearConflict();
       clearEditing();
       renderFloatingNotes();
-      setStatus("Saved");
+      setStatus("Saved - Reload page before using Edit Panel");
     } catch (error) {
       reportError(imageId, error, "save");
     } finally {
