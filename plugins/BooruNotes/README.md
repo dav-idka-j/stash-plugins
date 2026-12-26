@@ -1,8 +1,12 @@
 # BooruNotes StashApp Plugin
 
+## Introduction
+
 **BooruNotes** adds booru-style notes directly to images in [Stash](https://stashapp.cc/). It is useful for explaining text, adding translations, or annotating details.
 
 BooruNotes works on individual image pages, Stash's built-in Lightbox, and the alternative reader provided by [MangaTools](https://discourse.stashapp.cc/t/manga-tools/24138).
+
+## Usage
 
 Double-click an empty area of the image to create a note.
 
