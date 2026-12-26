@@ -220,5 +220,37 @@ function runTimer(delay) { const entry = [...timers.entries()].find(([, timer]) 
   windowListeners.resize[0]();
   assert.equal(viewportTooltip.style.transform, 'translate(58px, -208px)');
   assert.ok(windowListeners.scroll[0]);
+
+  box.rect = { left: 100, top: 100, right: 300, bottom: 200, width: 200, height: 100 };
+  viewportTooltip.rect = { left: 100, top: 100, right: 300, bottom: 200, width: 200, height: 100 };
+  viewportTooltip.parentElement = box;
+  box.listeners.mouseenter[0]();
+  box.rect = { left: 100, top: -150, right: 300, bottom: -50, width: 200, height: 100 };
+  windowListeners.scroll.at(-1)();
+  assert.equal(
+    viewportTooltip.style.transform,
+    'translate(0px, -92px)',
+    'Expected scrolling to keep the tooltip inside the viewport'
+  );
+
+  const scrollContainer = new Element('div');
+  scrollContainer.rect = { left: 100, top: 60, right: 700, bottom: 560, width: 600, height: 500 };
+  const display = new Element('div');
+  display.rect = { left: 100, top: 60, right: 700, bottom: 560, width: 600, height: 500 };
+  box.parentElement = overlay;
+  overlay.parentElement = scrollContainer;
+  scrollContainer.parentElement = display;
+  display.parentElement = body;
+  context.window.getComputedStyle = (node) => ({
+    position: 'static',
+    overflowX: node === scrollContainer || node === display ? 'auto' : 'visible',
+    overflowY: node === scrollContainer || node === display ? 'auto' : 'visible',
+  });
+  windowListeners.scroll.at(-1)();
+  assert.equal(
+    viewportTooltip.style.transform,
+    'translate(8px, -32px)',
+    'Expected the tooltip to respect the scrollport clipping bounds'
+  );
   console.log('BooruNotes subtle-tooltip smoke test passed.');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

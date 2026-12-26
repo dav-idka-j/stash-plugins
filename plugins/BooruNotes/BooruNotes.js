@@ -93,22 +93,28 @@
       : null;
   }
 
-  function findMangaReaderTarget() {
+  function findMangaReaderTargets() {
     const imgs =
       document.querySelectorAll?.(
         '.manga-reader-page img[src*="/image/"], .manga-reader-scroll-page img[src*="/image/"]'
       ) || [];
-    if (!imgs.length) return null;
+    if (!imgs.length) return [];
     const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
     const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
-    const centerX = vw / 2;
-    const centerY = vh / 2;
+    const isScrollReader = Array.from(imgs).some((image) =>
+      image.closest?.(".manga-reader-scroll-page")
+    );
+    // Load notes a viewport ahead so continuous-scroll pages are ready on arrival.
+    const buffer = isScrollReader ? Math.max(100, vh) : 100;
+    const targets = [];
+    const seenIds = new Set();
 
-    let best = null;
     for (const image of imgs) {
       const src = image.getAttribute("src") || image.src || "";
       const match = src.match(/\/image\/(\d+)\/image/);
       if (!match) continue;
+      const imageId = match[1];
+      if (seenIds.has(imageId)) continue;
       const rect = image.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
       if (
@@ -117,37 +123,43 @@
       ) {
         continue;
       }
-      const inX = rect.left <= centerX && rect.right >= centerX;
-      const inY = rect.top <= centerY && rect.bottom >= centerY;
-      if (inX && inY) {
-        best = { image, imageId: match[1] };
-        break;
+      const inViewport =
+        rect.bottom >= -buffer &&
+        rect.top <= vh + buffer &&
+        rect.right >= -buffer &&
+        rect.left <= vw + buffer;
+      if (!inViewport) continue;
+
+      const container =
+        image.closest(
+          ".manga-reader-page, .manga-reader-scroll-page, .manga-reader-screen"
+        ) || image.parentElement;
+      if (container) {
+        seenIds.add(imageId);
+        targets.push({ imageId, container, image });
       }
-      if (!best) best = { image, imageId: match[1] };
     }
-    if (!best) return null;
-    const container =
-      best.image.closest(
-        ".manga-reader-screen, .manga-reader-page, .manga-reader-scroll-page"
-      ) || best.image.parentElement;
-    return container
-      ? { imageId: best.imageId, container, image: best.image }
-      : null;
+    return targets;
+  }
+
+  function findActiveTargets() {
+    // MangaTools renders inside Stash's Lightbox, so prefer its per-page targets.
+    const mangaReaderTargets = findMangaReaderTargets();
+    if (mangaReaderTargets.length) return mangaReaderTargets;
+
+    const lightbox = findLightboxTarget();
+    if (lightbox) return [lightbox];
+
+    const match = window.location.pathname.match(/^\/images\/(\d+)\/?$/);
+    if (!match) return [];
+    const container = document.querySelector(".image-container");
+    const image = document.querySelector(".image-container .image-image");
+    if (!container || !image) return [];
+    return [{ imageId: match[1], container, image }];
   }
 
   function findActiveTarget() {
-    const lightbox = findLightboxTarget();
-    if (lightbox) return lightbox;
-
-    const mangaReader = findMangaReaderTarget();
-    if (mangaReader) return mangaReader;
-
-    const match = window.location.pathname.match(/^\/images\/(\d+)\/?$/);
-    if (!match) return null;
-    const container = document.querySelector(".image-container");
-    const image = document.querySelector(".image-container .image-image");
-    if (!container || !image) return null;
-    return { imageId: match[1], container, image };
+    return findActiveTargets()[0] ?? null;
   }
 
   function getImageId() {
@@ -175,6 +187,37 @@
     }
 
     return payload.data;
+  }
+
+  const notesCache = new Map();
+  const notesRequests = new Map();
+
+  function fetchNotes(imageId, force = false) {
+    if (!force && notesCache.has(imageId)) {
+      return Promise.resolve(notesCache.get(imageId));
+    }
+    if (!force && notesRequests.has(imageId)) {
+      return notesRequests.get(imageId);
+    }
+
+    const request = callGraphQL({
+      query: FIND_IMAGE_QUERY,
+      variables: { id: imageId },
+    }).then((data) => {
+      const image = data?.findImage;
+      if (!image) throw new Error("Image not found");
+      const raw = image.custom_fields?.[CUSTOM_FIELD] ?? "";
+      const result = { raw, notes: parseNotes(raw) };
+      notesCache.set(imageId, result);
+      return result;
+    });
+    const trackedRequest = request.finally(() => {
+      if (notesRequests.get(imageId) === trackedRequest) {
+        notesRequests.delete(imageId);
+      }
+    });
+    notesRequests.set(imageId, trackedRequest);
+    return trackedRequest;
   }
 
   function isCurrentImage(imageId) {
@@ -608,7 +651,7 @@
     );
   }
 
-  async function loadNotes(imageId) {
+  async function loadNotes(imageId, force = false) {
     if (!isCurrentImage(imageId) || state.loading || state.saving) return;
     state.loading = true;
     if (overlay) overlay.reloadButton.style.display = "none";
@@ -616,16 +659,9 @@
     setStatus("Loading notes…");
 
     try {
-      const data = await callGraphQL({
-        query: FIND_IMAGE_QUERY,
-        variables: { id: imageId },
-      });
-      const image = data?.findImage;
-      if (!image) throw new Error("Image not found");
+      const { raw, notes } = await fetchNotes(imageId, force);
       if (!isCurrentImage(imageId)) return;
 
-      const raw = image.custom_fields?.[CUSTOM_FIELD] ?? "";
-      const notes = parseNotes(raw);
       state.notes = notes;
       state.raw = raw;
         state.readOnly = false;
@@ -696,8 +732,10 @@
         throw new Error("Save could not be confirmed");
       }
 
+      const notes = parseNotes(raw);
       state.raw = raw;
-      state.notes = parseNotes(raw);
+      state.notes = notes;
+      notesCache.set(imageId, { raw, notes });
         state.readOnly = false;
       clearConflict();
       clearEditing();
@@ -721,6 +759,54 @@
     box.style.height = percent(note.height);
   }
 
+  function getTooltipVisibleRect(tooltip, viewportWidth, viewportHeight) {
+    let left = 0;
+    let top = 0;
+    let right = viewportWidth;
+    let bottom = viewportHeight;
+    let node = tooltip.parentElement;
+
+    while (node) {
+      const style = window.getComputedStyle?.(node);
+      const overflowX = style?.overflowX ?? style?.overflow;
+      const overflowY = style?.overflowY ?? style?.overflow;
+      if (
+        (overflowX && overflowX !== "visible") ||
+        (overflowY && overflowY !== "visible")
+      ) {
+        const rect = node.getBoundingClientRect?.();
+        if (
+          rect &&
+          Number.isFinite(rect.left) &&
+          Number.isFinite(rect.top) &&
+          Number.isFinite(rect.width) &&
+          Number.isFinite(rect.height)
+        ) {
+          const rectRight = Number.isFinite(rect.right)
+            ? rect.right
+            : rect.left + rect.width;
+          const rectBottom = Number.isFinite(rect.bottom)
+            ? rect.bottom
+            : rect.top + rect.height;
+          if (overflowX && overflowX !== "visible") {
+            left = Math.max(left, rect.left);
+            right = Math.min(right, rectRight);
+          }
+          if (overflowY && overflowY !== "visible") {
+            top = Math.max(top, rect.top);
+            bottom = Math.min(bottom, rectBottom);
+          }
+        }
+      }
+      node = node.parentElement;
+    }
+
+    if (right <= left || bottom <= top) {
+      return { left: 0, top: 0, right: viewportWidth, bottom: viewportHeight };
+    }
+    return { left, top, right, bottom };
+  }
+
   function positionTooltip(tooltip) {
     if (tooltip.style.display === "none") return;
     tooltip.style.transform = "translate(0px, 0px)";
@@ -730,7 +816,14 @@
     if (!rect.width || !rect.height || !viewportWidth || !viewportHeight) return;
 
     const margin = TOOLTIP_VIEWPORT_MARGIN;
-    const overlayRect = overlay?.root?.getBoundingClientRect?.();
+    const tooltipOverlay =
+      tooltip.closest?.(".booru-notes-overlay, #booru-notes-overlay") ?? overlay?.root;
+    const overlayRect = tooltipOverlay?.getBoundingClientRect?.();
+    const visibleRect = getTooltipVisibleRect(
+      tooltip,
+      viewportWidth,
+      viewportHeight
+    );
     const hasOverlayBounds =
       overlayRect &&
       overlayRect.width > 0 &&
@@ -775,6 +868,22 @@
       }
     }
 
+    // Placement branches can move the tooltip after the initial clamp.
+    targetLeft = clamp(targetLeft, minLeft, maxLeft);
+    targetTop = clamp(targetTop, minTop, maxTop);
+    // Respect both the viewport and any scrolling/clipping ancestors.
+    const visibleMinLeft = visibleRect.left + margin;
+    const visibleMinTop = visibleRect.top + margin;
+    targetLeft = clamp(
+      targetLeft,
+      visibleMinLeft,
+      Math.max(visibleMinLeft, visibleRect.right - rect.width - margin)
+    );
+    targetTop = clamp(
+      targetTop,
+      visibleMinTop,
+      Math.max(visibleMinTop, visibleRect.bottom - rect.height - margin)
+    );
     tooltip.style.transform = `translate(${targetLeft - rect.left}px, ${targetTop - rect.top}px)`;
   }
 
@@ -1161,8 +1270,7 @@
     positionOverlay();
   }
 
-  function ensureOverlay() {
-    const target = findActiveTarget();
+  function ensureOverlay(target = findActiveTarget()) {
     if (!target) {
       removeOverlay();
       return;
@@ -1223,7 +1331,7 @@
     const statusText = document.createElement("span");
     status.appendChild(statusText);
     const reloadButton = makeButton("Reload latest", "btn btn-sm btn-secondary", () =>
-      loadNotes(state.imageId)
+      loadNotes(state.imageId, true)
     );
     reloadButton.style.display = "none";
     status.appendChild(reloadButton);
@@ -1589,8 +1697,100 @@
     toggleOverlay();
   }
 
-  function removeControl() {
-    removeOverlay();
+  const extraOverlays = new Map();
+
+  function removeExtraOverlays(keepIds = new Set()) {
+    for (const [id, entry] of extraOverlays.entries()) {
+      if (!keepIds.has(id)) {
+        entry.root.remove();
+        extraOverlays.delete(id);
+      }
+    }
+  }
+
+  function positionExtraOverlay(entry) {
+    const imgRect = entry.image.getBoundingClientRect();
+    const containerRect = entry.container.getBoundingClientRect();
+    if (!imgRect.width || !imgRect.height) return;
+    entry.root.style.left = `${imgRect.left - containerRect.left}px`;
+    entry.root.style.top = `${imgRect.top - containerRect.top}px`;
+    entry.root.style.width = `${imgRect.width}px`;
+    entry.root.style.height = `${imgRect.height}px`;
+  }
+
+  async function loadExtraOverlayNotes(entry) {
+    try {
+      const { notes } = await fetchNotes(entry.imageId);
+      if (extraOverlays.get(entry.imageId) !== entry) return;
+      entry.notesLayer.replaceChildren();
+      for (const note of notes) {
+        entry.notesLayer.appendChild(createFloatingNote(note));
+      }
+      positionExtraOverlay(entry);
+    } catch (error) {
+      console.error("BooruNotes extra overlay load failed", error);
+    }
+  }
+
+  function syncExtraOverlays(extraTargets) {
+    const keepIds = new Set(extraTargets.map((t) => t.imageId));
+    removeExtraOverlays(keepIds);
+    for (const target of extraTargets) {
+      const existing = extraOverlays.get(target.imageId);
+      if (existing) {
+        const containerChanged = existing.container !== target.container;
+        const isConnected =
+          typeof existing.root.isConnected === "boolean"
+            ? existing.root.isConnected
+            : existing.root.parentElement === target.container;
+        existing.image = target.image;
+        existing.container = target.container;
+        const computed = window.getComputedStyle?.(target.container);
+        if (!computed || computed.position === "static") {
+          target.container.style.position = "relative";
+        }
+        if (containerChanged || !isConnected) {
+          existing.root.remove();
+          target.container.appendChild(existing.root);
+        }
+        positionExtraOverlay(existing);
+        continue;
+      }
+      const root = document.createElement("div");
+      root.className = "booru-notes-overlay";
+      root.style.position = "absolute";
+      root.style.pointerEvents = "none";
+      root.style.zIndex = "20";
+      root.style.overflow = "visible";
+
+      const notesLayer = document.createElement("div");
+      notesLayer.className = "booru-notes-layer";
+      notesLayer.style.position = "relative";
+      notesLayer.style.width = "100%";
+      notesLayer.style.height = "100%";
+      root.appendChild(notesLayer);
+
+      if (
+        typeof getComputedStyle === "function" &&
+        getComputedStyle(target.container).position === "static"
+      ) {
+        target.container.style.position = "relative";
+      }
+      target.container.appendChild(root);
+      const entry = {
+        imageId: target.imageId,
+        image: target.image,
+        container: target.container,
+        root,
+        notesLayer,
+      };
+      extraOverlays.set(target.imageId, entry);
+      positionExtraOverlay(entry);
+      loadExtraOverlayNotes(entry);
+    }
+  }
+
+  function resetPrimaryState() {
     state.imageId = null;
     state.notes = [];
     state.raw = "";
@@ -1604,8 +1804,15 @@
     state.loadRequested = false;
   }
 
+  function removeControl() {
+    removeExtraOverlays();
+    removeOverlay();
+    resetPrimaryState();
+  }
+
   function update() {
-    const target = findActiveTarget();
+    const targets = findActiveTargets();
+    const target = targets[0] ?? null;
     if (!target) {
       removeControl();
       return;
@@ -1613,30 +1820,65 @@
     const { imageId } = target;
 
     if (state.imageId !== imageId) {
-      removeControl();
+      // Keep secondary overlays alive while the primary page changes in scroll mode.
+      removeOverlay();
+      resetPrimaryState();
       state.imageId = imageId;
     }
-    ensureOverlay();
+    ensureOverlay(target);
     if (overlay && !state.loadRequested && !state.loading && !state.saving) {
       state.loadRequested = true;
       loadNotes(imageId);
     }
+    syncExtraOverlays(targets.slice(1));
   }
 
-  let scrollUpdatePending = false;
-  function onScrollUpdate() {
-    if (scrollUpdatePending) return;
-    scrollUpdatePending = true;
+  let updatePending = false;
+  function scheduleUpdate() {
+    if (updatePending) return;
+    updatePending = true;
     requestAnimationFrame(() => {
-      scrollUpdatePending = false;
+      updatePending = false;
       update();
     });
   }
 
+  function isBooruNotesNode(node) {
+    let current = node;
+    while (current) {
+      if (
+        current.id === OVERLAY_ROOT_ID ||
+        current.id === STATUS_ID ||
+        current.classList?.contains("booru-notes-overlay") ||
+        (typeof current.className === "string" &&
+          current.className.split(/\s+/).includes("booru-notes-overlay"))
+      ) {
+        return true;
+      }
+      current = current.parentElement;
+    }
+    return false;
+  }
+
+  function isBooruNotesMutation(mutation) {
+    if (isBooruNotesNode(mutation.target)) return true;
+    for (const node of mutation.addedNodes ?? []) {
+      if (isBooruNotesNode(node)) return true;
+    }
+    for (const node of mutation.removedNodes ?? []) {
+      if (isBooruNotesNode(node)) return true;
+    }
+    return false;
+  }
+
   document.addEventListener("keydown", handleKeyboard);
-  document.addEventListener("transitionend", update, true);
-  window.addEventListener?.("scroll", onScrollUpdate, true);
-  const observer = new MutationObserver(update);
+  document.addEventListener("transitionend", scheduleUpdate, true);
+  document.addEventListener("load", scheduleUpdate, true);
+  window.addEventListener?.("scroll", scheduleUpdate, true);
+  const observer = new MutationObserver((mutations) => {
+    if (mutations.every(isBooruNotesMutation)) return;
+    scheduleUpdate();
+  });
   observer.observe(document.body, {
     childList: true,
     subtree: true,
