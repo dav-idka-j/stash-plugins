@@ -1196,7 +1196,9 @@
     });
 
     editor.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.stopPropagation();
+      } else if (event.key === "Escape") {
         event.preventDefault();
         cancelEdit();
       } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {

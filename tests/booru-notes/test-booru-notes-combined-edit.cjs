@@ -153,6 +153,25 @@ function runTimer(delay) { const entry = [...timers.entries()].find(([, timer]) 
   box.listeners.keydown[0]({ key: 'Enter', preventDefault() {} });
   const combinedPanel = document.getElementById('booru-notes-editor');
   const combinedEditor = findTag(combinedPanel, 'TEXTAREA');
+  let stashNavigationCount = 0;
+  const stashKeydown = () => { stashNavigationCount += 1; };
+  documentListeners.keydown.push(stashKeydown);
+  for (const key of ['ArrowLeft', 'ArrowRight']) {
+    let propagationStopped = false;
+    let defaultPrevented = false;
+    const event = {
+      key,
+      target: combinedEditor,
+      preventDefault() { defaultPrevented = true; },
+      stopPropagation() { propagationStopped = true; },
+    };
+    for (const listener of combinedEditor.listeners.keydown) listener(event);
+    if (!propagationStopped) fireDocument('keydown', event);
+    assert.equal(propagationStopped, true, `${key} should not propagate to Stash`);
+    assert.equal(defaultPrevented, false, `${key} should retain textarea caret behavior`);
+  }
+  assert.equal(stashNavigationCount, 0, 'Stash should not receive editor arrow keys');
+  documentListeners.keydown = documentListeners.keydown.filter((listener) => listener !== stashKeydown);
   combinedEditor.value = 'Combined text and geometry';
   combinedEditor.listeners.input[0]();
   const requestCount = requests.length;
