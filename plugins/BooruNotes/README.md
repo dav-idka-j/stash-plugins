@@ -20,3 +20,7 @@ Supported tags are `div`, `span`, `font`, `b`, `strong`, `i`, `em`, `u`, `s`, an
 `font` elements support only a validated `color` attribute, such as `<font color="#843C3D">text</font>`.
 
 Unsupported markup is displayed as text rather than executed. Scripts, event handlers, links, images, URLs, and unsafe CSS properties are not rendered as active content.
+
+
+## Clearing All Data
+Before uninstalling `BooruNotes`, you can remove all `booru_notes` custom field data from your library by running **Settings → Tasks → BooruNotes → Clear all data**.
