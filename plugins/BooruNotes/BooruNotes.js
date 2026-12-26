@@ -466,6 +466,7 @@
       setStatus("Note text is required");
       return;
     }
+    dismissHint();
 
     const draft = { ...state.editDraft, text: trimmed };
     state.editDraft = draft;
@@ -492,6 +493,7 @@
       setStatus("Note text is required");
       return;
     }
+    dismissHint();
 
     state.draftNote = { ...state.draftNote, text: trimmed };
     saveNotes(state.imageId, [...state.notes, state.draftNote]);
@@ -804,8 +806,35 @@
     return box;
   }
 
+  const HINT_DISMISSED_KEY = "booruNotes.hintDismissed";
+
+  function isHintDismissed() {
+    try {
+      return window.localStorage?.getItem(HINT_DISMISSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function dismissHint() {
+    try {
+      window.localStorage?.setItem(HINT_DISMISSED_KEY, "1");
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+    hideHint();
+  }
+
+  function canShowHint() {
+    return !isHintDismissed() && state.notes.length === 0 && !state.draftNote;
+  }
+
   function showHint() {
     if (!overlay) return;
+    if (!canShowHint()) {
+      hideHint();
+      return;
+    }
     overlay.hintVisible = true;
     overlay.hint.style.display = state.overlayVisible ? "block" : "none";
   }
@@ -833,7 +862,10 @@
     if (!overlay) return;
     const { root, image, container } = overlay;
     root.style.display = state.overlayVisible ? "block" : "none";
-    overlay.hint.style.display = state.overlayVisible && overlay.hintVisible ? "block" : "none";
+    overlay.hint.style.display =
+      state.overlayVisible && overlay.hintVisible && canShowHint()
+        ? "block"
+        : "none";
     if (!state.overlayVisible) hideVisibleTooltips();
     const imageRect = image.getBoundingClientRect();
     const containerRect = container.getBoundingClientRect();
@@ -1042,7 +1074,6 @@
     status.appendChild(reloadButton);
 
     const hint = document.createElement("div");
-    hint.textContent = "Double-click image to add a note · Shift+C hides notes";
     hint.style.display = "none";
     hint.style.position = "absolute";
     hint.style.left = "0.5rem";
@@ -1054,6 +1085,27 @@
     hint.style.color = "#fff";
     hint.style.fontSize = "0.75rem";
     hint.style.pointerEvents = "none";
+
+    const hintText = document.createElement("span");
+    hintText.textContent = "Double-click image to add a note · Shift+C hides notes";
+    hint.appendChild(hintText);
+
+    const hintClose = document.createElement("button");
+    hintClose.type = "button";
+    hintClose.textContent = "×";
+    hintClose.ariaLabel = "Dismiss hint";
+    hintClose.style.marginLeft = "0.4rem";
+    hintClose.style.padding = "0 0.2rem";
+    hintClose.style.border = "none";
+    hintClose.style.background = "transparent";
+    hintClose.style.color = "inherit";
+    hintClose.style.cursor = "pointer";
+    hintClose.style.pointerEvents = "auto";
+    hintClose.addEventListener("click", (event) => {
+      event.stopPropagation?.();
+      dismissHint();
+    });
+    hint.appendChild(hintClose);
 
     root.appendChild(notesLayer);
     root.appendChild(editorLayer);
