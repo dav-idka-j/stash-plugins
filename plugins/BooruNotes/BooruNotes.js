@@ -983,9 +983,50 @@
       }
     });
     overlay.editorLayer.appendChild(panel);
+    positionEditorPanel(panel, note);
     setTimeout(() => {
       if (!editor.disabled) editor.focus();
     }, 0);
+  }
+
+  function positionEditorPanel(panel, note) {
+    if (!overlay) return;
+    const layerRect = overlay.editorLayer.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    if (!layerRect.width || !layerRect.height || !panelRect.width || !panelRect.height) {
+      return;
+    }
+
+    const gap = 8;
+    const noteLeft = note.x * layerRect.width;
+    const noteTop = note.y * layerRect.height;
+    const noteRight = (note.x + note.w) * layerRect.width;
+    const noteBottom = (note.y + note.h) * layerRect.height;
+    const maxLeft = Math.max(0, layerRect.width - panelRect.width);
+    const maxTop = Math.max(0, layerRect.height - panelRect.height);
+
+    let left;
+    let top;
+    if (noteRight + gap + panelRect.width <= layerRect.width) {
+      left = noteRight + gap;
+      top = clamp(noteTop, 0, maxTop);
+    } else if (noteLeft - gap - panelRect.width >= 0) {
+      left = noteLeft - gap - panelRect.width;
+      top = clamp(noteTop, 0, maxTop);
+    } else if (noteBottom + gap + panelRect.height <= layerRect.height) {
+      left = clamp(noteLeft, 0, maxLeft);
+      top = noteBottom + gap;
+    } else if (noteTop - gap - panelRect.height >= 0) {
+      left = clamp(noteLeft, 0, maxLeft);
+      top = noteTop - gap - panelRect.height;
+    } else {
+      left = clamp(noteRight + gap, 0, maxLeft);
+      top = clamp(noteTop, 0, maxTop);
+    }
+
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+    panel.style.transform = "none";
   }
 
   function renderFloatingNotes() {
