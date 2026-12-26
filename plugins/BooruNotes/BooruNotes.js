@@ -56,14 +56,54 @@
   const MIN_NOTE_WIDTH = 0.02;
   const MIN_NOTE_HEIGHT = 0.03;
 
-  function getImageId() {
+  function findLightboxTarget() {
+    const imgs = document.querySelectorAll(
+      '.Lightbox-carousel-image-wrapper img[src*="/image/"], .Lightbox img[src*="/image/"]'
+    );
+    if (!imgs.length) return null;
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+    const centerX = vw / 2;
+
+    let best = null;
+    for (const image of imgs) {
+      const src = image.getAttribute("src") || image.src || "";
+      const match = src.match(/\/image\/(\d+)\/image/);
+      if (!match) continue;
+      const rect = image.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      if (rect.left <= centerX && rect.right >= centerX) {
+        best = { image, imageId: match[1] };
+        break;
+      }
+      if (!best) best = { image, imageId: match[1] };
+    }
+    if (!best) return null;
+    const container =
+      best.image.closest(".Lightbox-carousel, .Lightbox, .modal-body") ||
+      best.image.parentElement;
+    return container
+      ? { imageId: best.imageId, container, image: best.image }
+      : null;
+  }
+
+  function findActiveTarget() {
+    const lightbox = findLightboxTarget();
+    if (lightbox) return lightbox;
+
     const match = window.location.pathname.match(/^\/images\/(\d+)\/?$/);
-    return match ? match[1] : null;
+    if (!match) return null;
+    const container = document.querySelector(".image-container");
+    const image = document.querySelector(".image-container .image-image");
+    if (!container || !image) return null;
+    return { imageId: match[1], container, image };
+  }
+
+  function getImageId() {
+    return findActiveTarget()?.imageId ?? null;
   }
 
   function findImagePage() {
-    if (!getImageId()) return null;
-    return document.querySelector(".image-container");
+    return findActiveTarget()?.container ?? null;
   }
 
   async function callGraphQL(request) {
@@ -1048,12 +1088,12 @@
   }
 
   function ensureOverlay() {
-    const container = document.querySelector(".image-container");
-    const image = document.querySelector(".image-container .image-image");
-    if (!container || !image) {
+    const target = findActiveTarget();
+    if (!target) {
       removeOverlay();
       return;
     }
+    const { container, image } = target;
 
     if (
       overlay &&
@@ -1491,11 +1531,12 @@
   }
 
   function update() {
-    const imageId = getImageId();
-    if (!imageId || !findImagePage()) {
+    const target = findActiveTarget();
+    if (!target) {
       removeControl();
       return;
     }
+    const { imageId } = target;
 
     if (state.imageId !== imageId) {
       removeControl();
@@ -1509,7 +1550,13 @@
   }
 
   document.addEventListener("keydown", handleKeyboard);
+  document.addEventListener("transitionend", update, true);
   const observer = new MutationObserver(update);
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["class", "src"],
+  });
   update();
 })();
