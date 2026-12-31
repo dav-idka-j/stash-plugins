@@ -14,15 +14,17 @@ These plugins have been tested to work with Stash version `v0.31.0+`.
 ## Installation
 To install plugins, please consult the official StashApp manual for plugin installation instructions: [StashApp Plugin Installation Guide](https://docs.stashapp.cc/in-app-manual/plugins/)
 
-For **stable** versions of the plugin add the following index to the available plugins 
+For **stable** versions of the plugin add the following index to the available plugins:
 ```
-https://raw.githubusercontent.com/dav-idka-j/stash-plugins/refs/heads/main/index.yml
+https://dav-idka-j.github.io/stash-plugins/main/index.yml
 ```
 
-For the **in-development** versions use
+For the **in-development** versions use:
 ```
-https://raw.githubusercontent.com/dav-idka-j/stash-plugins/refs/heads/dev/index.yml
+https://dav-idka-j.github.io/stash-plugins/dev/index.yml
 ```
+
+Each index references its plugin ZIPs in the same published directory.
 
 ## Building Plugins
 
@@ -32,12 +34,15 @@ This project uses `make` to automate the building of plugin `.zip` files and the
 To build the plugins, you will need the following tools installed:
 - `make`
 - `zip`
-- `yq` (version 4+)
+- `yq`
+- `git`
 
-To build all plugins and update `index.yml`:
+To build all plugins and generate `index.yml`:
 ```bash
 make
 ```
+
+The generated `bin/` and `_site/` directories and the generated `index.yml` file are ignored by Git. Plugin metadata and dependencies are read from each plugin's YML file, so no pre-existing `index.yml` is required.
 
 ## Testing Plugins
 
@@ -52,4 +57,25 @@ node tests/booru-notes/test-booru-notes-subtle.cjs
 node tests/unwind/test-unwind-debug.cjs
 ```
 
-See [tests/README.md](tests/README.md) for the test-file naming convention and instructions for adding tests for existing or new plugins. GitHub Actions runs the complete suite on pushes and pull requests.
+See [tests/README.md](tests/README.md) for the test-file naming convention and instructions for adding tests for existing or new plugins.
+
+### Release process
+
+GitHub Pages publishes separate stable and development indexes:
+
+- Stable: `https://dav-idka-j.github.io/stash-plugins/main/index.yml`
+- Development: `https://dav-idka-j.github.io/stash-plugins/dev/index.yml`
+
+The **Deploy plugin indexes to GitHub Pages** workflow checks out the `dev` and `main` branches, builds both plugin sets, and deploys one combined site containing:
+
+```
+main/index.yml
+main/<plugin-id>.zip
+dev/index.yml
+dev/<plugin-id>.zip
+```
+
+To generate a release directory locally, run:
+```bash
+./build_site.sh . _site/main
+```
