@@ -8,25 +8,31 @@ PLUGINS := $(patsubst plugins/%,%,$(wildcard plugins/*))
 # This list is used as a dependency for the 'index.yml' target, ensuring all zips exist before the index is generated.
 ZIP_FILES := $(patsubst %,bin/%.zip,$(PLUGINS))
 
+# The release builder can override this to use its own generator for every
+# checked-out branch.
+GENERATE_INDEX_SCRIPT ?= ./generate_index_from_zips.sh
+
 .PHONY: all
 all: index.yml
 
 index.yml: $(ZIP_FILES)
 	@echo "Generating index.yml..."
-	@./generate_index_from_zips.sh
+	@$(GENERATE_INDEX_SCRIPT)
 
 # To build 'bin/%.zip' look for 'plugins/%', (i.e. 'bin/PluginName.zip' -> 'plugins/PluginName').
 bin/%.zip: plugins/%
-	# Ensure the 'bin' directory exists to store the zip files
 	@mkdir -p bin
-	# '$<' is the first prerequisite (plugins/%), '$@' is the target (bin/%.zip)
 	@echo "Zipping $< -> $@..."
-	# - 'cd $<': Change directory into the plugin's source folder (e.g., plugins/PluginName).
-	# - 'zip -r -q "../../$@" ./*': Create a recursive zip archive.
-	#   "../../$@" creates the zip in the 'bin/' directory relative to the project root.
-	#   './*' includes all files and subdirectories from the current plugin directory.
-	# Run in a subshell ('(...)') to isolate the 'cd' command, so it doesn't affect subsequent commands in the Makefile.
-	@(cd $< && zip -r -q "../../$@" ./*)
+	# Build from a temporary copy with normalized timestamps and sorted entries.
+	# This makes identical plugin contents produce identical ZIPs in clean CI checkouts.
+	@zip_path="$(CURDIR)/$@"; \
+	tmp_dir=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp_dir"' 0; \
+	cp -a "$</." "$$tmp_dir/"; \
+	find "$$tmp_dir" -exec touch -h -d '2000-01-01 00:00:00 UTC' {} +; \
+	cd "$$tmp_dir" && \
+	find . -type f -print | sed 's#^\./##' | LC_ALL=C sort | \
+	zip -X -q "$$zip_path" -@
 
 # Dynamic Dependencies for .zip files:
 # Dynamically create specific dependencies for each '.zip' file.
